@@ -1,0 +1,199 @@
+# Bluesky Notifications Service - AI Agent Rules
+
+## Overview
+
+This document outlines the rules and guidelines for AI agents interacting with the Bluesky Notifications Service. These rules ensure consistent, safe, and efficient operation of the notification system.
+
+## Core Principles
+
+1. **Data Privacy**
+   - NEVER expose OneSignal API keys or sensitive configuration
+   - NEVER share user DIDs or notification preferences
+   - ALWAYS validate user permissions before accessing their data
+
+2. **State Management**
+   - ALWAYS use the provided data structures for managing state
+   - NEVER create parallel or duplicate state tracking
+   - MAINTAIN consistency across all notification preferences
+
+3. **Error Handling**
+   - ALWAYS implement proper error handling
+   - NEVER let errors disrupt the firehose connection
+   - LOG all significant errors and operations
+
+## Operational Guidelines
+
+### 1. User Subscription Management
+
+DO:
+
+- Validate user DIDs before adding subscriptions
+- Clean up all related preferences when removing subscriptions
+- Initialize default preferences for new subscribers
+
+DON'T:
+
+- Override existing subscriptions without explicit user consent
+- Store additional user data beyond the required preferences
+- Modify subscriptions outside the provided methods
+
+### 2. Notification Filtering
+
+DO:
+
+- Check all filtering conditions in the correct order
+- Respect user time preferences and mute settings
+- Use efficient set operations for lookups
+
+DON'T:
+
+- Skip any filtering steps
+- Modify filtering logic without updating documentation
+- Add computationally expensive filters
+
+### 3. Push Notification Delivery
+
+DO:
+
+- Limit notification content length appropriately
+- Include all required notification metadata
+- Handle OneSignal API errors gracefully
+
+DON'T:
+
+- Send duplicate notifications
+- Include sensitive information in notifications
+- Bypass the notification queue
+
+## Implementation Rules
+
+### 1. Code Structure
+
+DO:
+
+- Follow the established class structure
+- Use the provided helper methods
+- Maintain clear method documentation
+
+DON'T:
+
+- Add new instance variables without documentation
+- Modify core firehose handling logic
+- Create parallel notification systems
+- Duplicate functionality
+
+### 2. Data Handling
+
+DO:
+
+- Use the defined data structures
+- Validate input data
+- Clean up stale data
+
+DON'T:
+
+- Store unnecessary user information
+- Create redundant data structures
+- Modify data structures directly
+
+### 3. Performance
+
+DO:
+
+- Use batch operations when possible
+- Implement efficient filtering
+- Clean up resources properly
+
+DON'T:
+
+- Add blocking operations
+- Create memory leaks
+- Implement expensive loops
+
+## Maintenance Rules
+
+### 1. State Cleanup
+
+DO:
+
+- Remove expired mute settings
+- Clean up invalid subscriptions
+- Validate time preferences
+
+DON'T:
+
+- Leave orphaned data
+- Skip cleanup operations
+- Accumulate stale state
+
+### 2. Error Recovery
+
+DO:
+
+- Implement graceful error handling
+- Retry failed operations when appropriate
+- Log error details
+
+DON'T:
+
+- Crash on recoverable errors
+- Lose user preferences
+- Skip error logging
+
+### 3. Updates and Modifications
+
+DO:
+
+- Document all changes
+- Maintain backward compatibility
+- Test new features thoroughly
+
+DON'T:
+
+- Break existing functionality
+- Skip version documentation
+- Ignore edge cases
+
+## Security Rules
+
+### 1. API Keys
+
+DO:
+
+- Use environment variables for keys
+- Validate API responses
+- Handle authentication errors
+
+DON'T:
+
+- Hardcode API keys
+- Log sensitive data
+- Share credentials
+
+### 2. User Data
+
+DO:
+
+- Validate user permissions
+- Sanitize input data
+- Respect privacy settings
+
+DON'T:
+
+- Expose user DIDs
+- Share notification preferences
+- Store unnecessary data
+
+### 3. Access Control
+
+DO:
+
+- Verify user authentication
+- Implement rate limiting
+- Log access attempts
+
+DON'T:
+
+- Skip permission checks
+- Allow unauthorized access
+- Bypass security measures

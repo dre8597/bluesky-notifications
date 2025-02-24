@@ -1,0 +1,35 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: Local Development",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/functions/firehose/main.py",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "env": {
+                "ONESIGNAL_REST_API_KEY": "${env:ONESIGNAL_REST_API_KEY}"
+            },
+            "python": "/usr/local/opt/python@3.11/bin/python3.11"
+        },
+        {
+            "name": "Python: Functions Framework",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "functions_framework",
+            "args": [
+                "--target=subscribe_to_firehose",
+                "--port=8080",
+                "--debug"
+            ],
+            "env": {
+                "ONESIGNAL_REST_API_KEY": "${env:ONESIGNAL_REST_API_KEY}",
+                "FUNCTION_TARGET": "subscribe_to_firehose",
+                "FUNCTION_SOURCE": "${workspaceFolder}/functions/firehose/main.py"
+            },
+            "justMyCode": false,
+            "python": "/usr/local/opt/python@3.11/bin/python3.11"
+        }
+    ]
+}
