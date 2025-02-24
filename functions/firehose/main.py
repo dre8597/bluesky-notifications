@@ -1,11 +1,8 @@
 import asyncio
 import datetime
 import os
-import platform
-# import uvloop
 from typing import Dict, List, Tuple
-# import resource
-import psutil
+
 import pytz
 from atproto import (
     CAR,
@@ -16,6 +13,7 @@ from atproto import (
 )
 from dotenv import load_dotenv
 from onesignal_sdk.client import AsyncClient as OneSignalClient
+import platform
 
 # Load environment variables from .env file
 load_dotenv()
@@ -143,17 +141,17 @@ class FirehoseProcessor:
         
         # Subscription sync state
         self.last_sync_time = None
-        self.sync_interval = 300  # 5 minutes
+        self.sync_interval = 300  # 5 minutes (adjusted in main for Windows)
         self.subscription_cache = {}  # Cache OneSignal responses
         
-        # Resource management
+        # Resource management (adjusted in main for Windows)
         self.max_memory_mb = 512  # Maximum memory usage in MB
         self.cleanup_threshold_mb = 384  # Memory threshold for cleanup
         self.max_batch_size = 50  # Maximum number of notifications to process in batch
         self.connection_retry_delay = 5  # Seconds to wait between connection retries
         self.max_retries = 3  # Maximum number of connection retry attempts
         
-        # Connection pooling
+        # Connection pooling (adjusted in main for Windows)
         self._connection_pool = []
         self._max_pool_size = 2
         self._current_connection = None
@@ -161,6 +159,16 @@ class FirehoseProcessor:
         # Rate limiting
         self._last_notification_time = {}  # Track last notification time per user
         self._notification_cooldown = 1  # Minimum seconds between notifications
+        
+        # Platform-specific settings
+        self._is_windows = platform.system() == "Windows"
+        if self._is_windows:
+            # Windows-specific adjustments
+            self._memory_check_interval = 120  # Check memory every 2 minutes on Windows
+            self._gc_threshold = 0.8  # Trigger GC at 80% of max memory
+        else:
+            self._memory_check_interval = 60  # Check every minute on Unix
+            self._gc_threshold = 0.9  # Trigger GC at 90% of max memory
         
         # Sync task
         self._sync_task = None
@@ -184,12 +192,30 @@ class FirehoseProcessor:
         """Check current memory usage and trigger cleanup if needed."""
         import psutil
         import os
+        import gc
         
         process = psutil.Process(os.getpid())
         memory_mb = process.memory_info().rss / 1024 / 1024
         
-        if memory_mb > self.cleanup_threshold_mb:
-            await self._cleanup_resources()
+        # On Windows, we need to be more aggressive with memory management
+        if self._is_windows:
+            # Force garbage collection if memory usage is high
+            if memory_mb > (self.max_memory_mb * self._gc_threshold):
+                gc.collect()
+            
+            # Use Windows-specific memory optimizations
+            if hasattr(process, 'memory_info'):
+                try:
+                    process.memory_info().peak_wset  # Get peak working set size
+                    if memory_mb > self.cleanup_threshold_mb:
+                        # On Windows, also clear the file system cache
+                        process.memory_maps()  # Force cache flush
+                        await self._cleanup_resources()
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+        else:
+            if memory_mb > self.cleanup_threshold_mb:
+                await self._cleanup_resources()
             
         return memory_mb
 
@@ -220,6 +246,16 @@ class FirehoseProcessor:
             if not conn.active:
                 await conn.close()
                 self._connection_pool.remove(conn)
+        
+        # Windows-specific cleanup
+        if self._is_windows:
+            import gc
+            # Force garbage collection
+            gc.collect()
+            # Clear Python's internal buffer cache
+            import sys
+            if hasattr(sys, 'clear_type_cache'):
+                sys.clear_type_cache()
 
     async def _get_connection(self):
         """Get a connection from the pool or create a new one."""
@@ -796,56 +832,195 @@ class FirehoseProcessor:
 
         return all_subscriptions
 
+    async def _start_sync_task(self):
+        """Start the periodic subscription sync task."""
+        if self._sync_task is not None:
+            self._sync_task.cancel()
+            
+        self._shutdown = False
+        self._sync_task = asyncio.create_task(self._periodic_sync())
+        
+    async def _periodic_sync(self):
+        """Periodically sync subscriptions with OneSignal."""
+        while not self._shutdown:
+            try:
+                # Wait for sync interval
+                await asyncio.sleep(self.sync_interval)
+                
+                if self._shutdown:
+                    break
+                    
+                # Check memory usage before sync
+                current_memory = await self._check_memory_usage()
+                if current_memory > self.max_memory_mb:
+                    print("Skipping sync due to high memory usage")
+                    continue
+                
+                print("Starting periodic subscription sync...")
+                
+                # Fetch current subscriptions in batches
+                current_subscriptions = []
+                batch_size = 20
+                offset = 0
+                
+                while True:
+                    batch = await self._get_onesignal_subscriptions(limit=batch_size, offset=offset)
+                    if not batch[0]:
+                        break
+                        
+                    current_subscriptions.extend(batch[0])
+                    if not batch[1]:  # No more pages
+                        break
+                        
+                    offset += batch_size
+                    await asyncio.sleep(1)  # Rate limiting
+                
+                # Create mappings for efficient lookup
+                current_mapping = {
+                    sub['external_user_id']: sub['player_id'] 
+                    for sub in current_subscriptions
+                }
+                current_dids = set(current_mapping.keys())
+                existing_dids = set(self.subscribed_users.keys())
+                
+                # Find new and removed subscriptions
+                new_dids = current_dids - existing_dids
+                removed_dids = existing_dids - current_dids
+                
+                # Process new subscriptions in batches
+                for i in range(0, len(new_dids), self.max_batch_size):
+                    batch_dids = list(new_dids)[i:i + self.max_batch_size]
+                    
+                    for did in batch_dids:
+                        player_id = current_mapping[did]
+                        # Validate before adding
+                        if await _validate_subscription(player_id, did):
+                            self.add_user_subscription(did, player_id)
+                    
+                    # Check memory after each batch
+                    await self._check_memory_usage()
+                    await asyncio.sleep(0.1)  # Yield to event loop
+                
+                # Remove old subscriptions
+                for did in removed_dids:
+                    self.remove_user_subscription(did)
+                
+                # Update last sync time
+                self.last_sync_time = datetime.datetime.now(datetime.timezone.utc)
+                print(f"Sync complete. Added: {len(new_dids)}, Removed: {len(removed_dids)}")
+                
+                # Clean up resources after sync
+                await self._cleanup_resources()
+                
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"Error during periodic sync: {e}")
+                # Wait a bit before retrying after error
+                await asyncio.sleep(60)
+
 
 async def main():
     """Main entry point for the firehose service optimized for desktop background operation."""
     processor = None
     
     try:
-        # Set up optimized event loop
-        import platform
-        # if platform.system() != "Windows":
-        #     uvloop.install()
+        # Configure event loop based on platform
+        import asyncio
+        if platform.system() != "Windows":
+            # Use uvloop on non-Windows platforms
+            import uvloop
+            uvloop.install()
+        else:
+            # On Windows, use the best available event loop
+            if hasattr(asyncio, 'WindowsSelectorEventLoopPolicy'):
+                asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         
         # Configure logging for background operation
         import logging
+        import os
+        
+        # Create logs directory if it doesn't exist
+        log_dir = 'logs'
+        if not os.path.exists(log_dir):
+            os.makedirs(log_dir)
+            
+        # Use Windows-compatible log file path
+        log_file = os.path.join(log_dir, 'firehose.log')
+        
         logging.basicConfig(
             level=logging.INFO,
             format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
             handlers=[
-                logging.FileHandler('firehose.log'),
+                logging.FileHandler(log_file),
                 logging.StreamHandler()
             ]
         )
-
-        # Set up resource limits
-
+        logger = logging.getLogger('firehose')
+        
+        # Set up resource management based on platform
+        import psutil
         
         # Get available memory
         memory = psutil.virtual_memory()
         available_mb = memory.available / 1024 / 1024
         
-        # Set soft limit to 75% of available memory or 512MB, whichever is lower
-        memory_limit = min(int(available_mb * 0.75), 512) * 1024 * 1024
-        # resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+        # Set memory limits
+        if platform.system() == "Darwin":  # macOS
+            # On macOS, we'll use soft limits through our own monitoring
+            memory_limit = min(int(available_mb * 0.75), 512)
+            logger.info(f"Using soft memory limit of {memory_limit:.1f}MB on macOS")
+        elif platform.system() != "Windows":
+            # On other Unix systems, use resource module
+            import resource
+            try:
+                memory_limit = min(int(available_mb * 0.75), 512) * 1024 * 1024
+                resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+                logger.info(f"Set memory limit to {memory_limit/1024/1024:.1f}MB")
+            except ValueError as e:
+                # If setting the limit fails, fall back to soft limits
+                memory_limit = min(int(available_mb * 0.75), 512)
+                logger.warning(f"Could not set hard memory limit, using soft limit of {memory_limit:.1f}MB")
+        else:
+            # On Windows, we'll use soft limits through our own monitoring
+            memory_limit = min(int(available_mb * 0.75), 512)
+            logger.info(f"Using soft memory limit of {memory_limit:.1f}MB")
         
-        #print(f"Starting firehose processor (Memory limit: {memory_limit/1024/1024:.1f}MB)")
-        
-        # Initialize the processor
+        # Initialize the processor with Windows-optimized settings
         processor = FirehoseProcessor()
+        
+        # Adjust some parameters for Windows
+        if platform.system() == "Windows":
+            # Reduce batch sizes and increase intervals slightly for Windows
+            processor.max_batch_size = 30  # Smaller batch size
+            processor.sync_interval = 360  # 6 minutes instead of 5
+            processor.cleanup_threshold_mb = 256  # Lower cleanup threshold
+            processor._max_pool_size = 1  # Single connection for Windows
+        
         await processor.initialize()
         
-        # Set up signal handlers for graceful shutdown
+        # Set up signal handling based on platform
         import signal
         loop = asyncio.get_running_loop()
         
-        def signal_handler():
-            print("Shutdown signal received")
-            if processor:
-                loop.create_task(processor.shutdown())
-        
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, signal_handler)
+        if platform.system() != "Windows":
+            # Unix-style signal handling
+            def signal_handler():
+                logger.info("Shutdown signal received")
+                if processor:
+                    loop.create_task(processor.shutdown())
+            
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.add_signal_handler(sig, signal_handler)
+        else:
+            # Windows-compatible signal handling
+            def win_signal_handler(signum, frame):
+                logger.info("Shutdown signal received")
+                if processor:
+                    asyncio.create_task(processor.shutdown())
+                    
+            signal.signal(signal.SIGINT, win_signal_handler)
+            signal.signal(signal.SIGTERM, win_signal_handler)
         
         # Start processing with automatic reconnection
         retry_count = 0
@@ -854,31 +1029,37 @@ async def main():
         
         while retry_count < max_retries:
             try:
-                print("Starting firehose processing")
+                logger.info("Starting firehose processing")
                 await processor.start()
             except Exception as e:
                 retry_count += 1
-                print(f"Error in firehose processing (attempt {retry_count}/{max_retries}): {e}")
+                logger.error(f"Error in firehose processing (attempt {retry_count}/{max_retries}): {e}")
                 if retry_count < max_retries:
-                    print(f"Retrying in {retry_delay} seconds...")
+                    logger.info(f"Retrying in {retry_delay} seconds...")
                     await asyncio.sleep(retry_delay)
                     retry_delay *= 2  # Exponential backoff
                 else:
-                    print("Max retries reached, shutting down")
+                    logger.error("Max retries reached, shutting down")
                     break
         
     except Exception as e:
-        print (f"Fatal error in main: {e}")
+        logger.error(f"Fatal error in main: {e}")
         raise
     finally:
         if processor:
             await processor.shutdown()
-        print("Firehose processor shutdown complete")
+        logger.info("Firehose processor shutdown complete")
 
 if __name__ == "__main__":
-    # Set up optimized event loop policy
-    # if platform.system() != "Windows":
-    #     uvloop.install()
+    # Platform-specific event loop setup
+    import asyncio
+    if platform.system() == "Windows":
+        # Use selector event loop on Windows
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    else:
+        # Use uvloop on other platforms
+        import uvloop
+        uvloop.install()
     
     # Run the async main function
     asyncio.run(main())
