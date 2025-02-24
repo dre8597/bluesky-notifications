@@ -11,3 +11,6 @@ onesignal-sdk==2.0.0
 requests==2.32.0
 pytz~=2025.1
 python-dotenv>=1.0.0
+psutil>=5.9.0  # For memory monitoring
+aiohttp[speedups]>=3.8.0  # For optimized async HTTP
+uvloop>=0.17.0; sys_platform != "win32"  # Faster event loop implementation for non-Windows systems
