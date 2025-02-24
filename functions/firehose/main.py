@@ -143,8 +143,25 @@ class FirehoseProcessor:
         self.sync_interval = 300  # 5 minutes
         self.subscription_cache = {}  # Cache OneSignal responses
         
+        # Resource management
+        self.max_memory_mb = 512  # Maximum memory usage in MB
+        self.cleanup_threshold_mb = 384  # Memory threshold for cleanup
+        self.max_batch_size = 50  # Maximum number of notifications to process in batch
+        self.connection_retry_delay = 5  # Seconds to wait between connection retries
+        self.max_retries = 3  # Maximum number of connection retry attempts
+        
+        # Connection pooling
+        self._connection_pool = []
+        self._max_pool_size = 2
+        self._current_connection = None
+        
+        # Rate limiting
+        self._last_notification_time = {}  # Track last notification time per user
+        self._notification_cooldown = 1  # Minimum seconds between notifications
+        
         # Sync task
         self._sync_task = None
+        self._cleanup_task = None
         self._shutdown = False
         
         # Define interaction types we want to monitor
@@ -160,145 +177,178 @@ class FirehoseProcessor:
             'app.bsky.feed.generator': 'included your post in their feed',
         }
 
+    async def _check_memory_usage(self):
+        """Check current memory usage and trigger cleanup if needed."""
+        import psutil
+        import os
+        
+        process = psutil.Process(os.getpid())
+        memory_mb = process.memory_info().rss / 1024 / 1024
+        
+        if memory_mb > self.cleanup_threshold_mb:
+            await self._cleanup_resources()
+            
+        return memory_mb
+
+    async def _cleanup_resources(self):
+        """Clean up resources to reduce memory usage."""
+        # Clear subscription cache
+        self.subscription_cache.clear()
+        
+        # Remove expired mutes
+        now = datetime.datetime.now(datetime.timezone.utc)
+        expired_mutes = [
+            did for did, mute_info in self.muted_notifications.items()
+            if mute_info['until'] <= now
+        ]
+        for did in expired_mutes:
+            del self.muted_notifications[did]
+            
+        # Clear old notification timestamps
+        old_threshold = now - datetime.timedelta(hours=1)
+        self._last_notification_time = {
+            did: timestamp 
+            for did, timestamp in self._last_notification_time.items()
+            if timestamp > old_threshold
+        }
+        
+        # Close idle connections in pool
+        for conn in self._connection_pool[:]:
+            if not conn.active:
+                await conn.close()
+                self._connection_pool.remove(conn)
+
+    async def _get_connection(self):
+        """Get a connection from the pool or create a new one."""
+        # Try to get an existing connection
+        for conn in self._connection_pool:
+            if conn.active:
+                return conn
+                
+        # Create new connection if pool not full
+        if len(self._connection_pool) < self._max_pool_size:
+            conn = AsyncFirehoseSubscribeReposClient()
+            self._connection_pool.append(conn)
+            return conn
+            
+        # Wait for a connection to become available
+        while True:
+            await asyncio.sleep(0.1)
+            for conn in self._connection_pool:
+                if conn.active:
+                    return conn
+
+    async def _start_cleanup_task(self):
+        """Start the periodic cleanup task."""
+        if self._cleanup_task is not None:
+            self._cleanup_task.cancel()
+            
+        self._cleanup_task = asyncio.create_task(self._periodic_cleanup())
+        
+    async def _periodic_cleanup(self):
+        """Periodically clean up resources."""
+        while not self._shutdown:
+            try:
+                await asyncio.sleep(60)  # Check every minute
+                await self._check_memory_usage()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"Error in cleanup task: {e}")
+                await asyncio.sleep(5)
+
     async def initialize(self):
-        """
-        Initialize the processor by fetching existing subscriptions and setting up sync.
-        """
+        """Initialize the processor with optimized resource management."""
         try:
             print("\n=== Initializing FirehoseProcessor ===")
-            print("Local Development Mode - Showing full subscription details")
+            print("Desktop Mode - Optimizing for background operation")
             
-            # Fetch all existing subscriptions
-            subscriptions = await self._fetch_all_subscriptions()
+            # Start cleanup task
+            await self._start_cleanup_task()
+            
+            # Initialize with minimal resource usage
+            initial_memory = await self._check_memory_usage()
+            print(f"\nInitial memory usage: {initial_memory:.1f}MB")
+            
+            # Fetch subscriptions in batches
+            subscriptions = []
+            batch_size = 20
+            offset = 0
+            
+            while True:
+                batch = await self._get_onesignal_subscriptions(limit=batch_size, offset=offset)
+                if not batch[0]:
+                    break
+                    
+                subscriptions.extend(batch[0])
+                if not batch[1]:  # No more pages
+                    break
+                    
+                offset += batch_size
+                await asyncio.sleep(1)  # Rate limiting
+                
             print(f"\nFound {len(subscriptions)} OneSignal subscriptions")
             
             valid_count = 0
             skipped_count = 0
             
-            # Initialize state for each subscription
-            for sub in subscriptions:
-                try:
-                    did = sub['external_user_id']
-                    player_id = sub['player_id']
-                    
-                    # Validate the subscription
-                    if not await _validate_subscription(player_id, did):
-                        print(f"❌ Invalid subscription - DID: {did}")
-                        print(f"   Player ID: {player_id}")
-                        print(f"   Device Type: {sub.get('device_type')}")
-                        print(f"   Last Active: {sub.get('last_active')}\n")
+            # Process subscriptions in batches
+            for i in range(0, len(subscriptions), self.max_batch_size):
+                batch = subscriptions[i:i + self.max_batch_size]
+                
+                for sub in batch:
+                    try:
+                        did = sub['external_user_id']
+                        player_id = sub['player_id']
+                        
+                        if not await _validate_subscription(player_id, did):
+                            skipped_count += 1
+                            continue
+                        
+                        self.subscribed_users[did] = player_id
+                        valid_count += 1
+                        
+                        if did not in self.follow_notifications:
+                            self.follow_notifications[did] = set()
+                        
+                        if did not in self.time_preferences:
+                            self.time_preferences[did] = {
+                                'start_hour': 0,
+                                'end_hour': 24,
+                                'timezone': 'UTC'
+                            }
+                            
+                    except Exception as e:
+                        print(f"Error processing subscription: {str(e)}")
                         skipped_count += 1
                         continue
-                    
-                    # Add to subscribed users
-                    self.subscribed_users[did] = player_id
-                    valid_count += 1
-                    
-                    # Initialize empty follow notifications set
-                    if did not in self.follow_notifications:
-                        self.follow_notifications[did] = set()
-                    
-                    # Initialize default time preferences (24/7 in UTC)
-                    if did not in self.time_preferences:
-                        self.time_preferences[did] = {
-                            'start_hour': 0,
-                            'end_hour': 24,
-                            'timezone': 'UTC'
-                        }
-                    
-                    print(f"✅ Valid subscription initialized:")
-                    print(f"   DID: {did}")
-                    print(f"   Player ID: {player_id}")
-                    print(f"   Device Type: {sub.get('device_type')}")
-                    print(f"   Last Active: {sub.get('last_active')}")
-                    print(f"   Time Preferences: {self.time_preferences[did]}\n")
-                    
-                except Exception as e:
-                    print(f"❌ Error processing subscription:")
-                    print(f"   Error: {str(e)}")
-                    print(f"   Data: {sub}\n")
-                    skipped_count += 1
-                    continue
+                
+                # Check memory usage after each batch
+                current_memory = await self._check_memory_usage()
+                if current_memory > self.max_memory_mb:
+                    print(f"Warning: High memory usage ({current_memory:.1f}MB)")
+                    await self._cleanup_resources()
+                
+                await asyncio.sleep(0.1)  # Yield to event loop
             
-            # Print summary
-            print("\n=== Initialization Summary ===")
-            print(f"Total subscriptions found: {len(subscriptions)}")
+            # Start periodic sync with optimized interval
+            await self._start_sync_task()
+            
+            final_memory = await self._check_memory_usage()
+            print(f"\nFinal memory usage: {final_memory:.1f}MB")
             print(f"Valid subscriptions: {valid_count}")
             print(f"Skipped subscriptions: {skipped_count}")
             
-            print("\nActive Subscriber Details:")
-            for did, player_id in self.subscribed_users.items():
-                print(f"• DID: {did}")
-                print(f"  Player ID: {player_id}")
-                print(f"  Time Preferences: {self.time_preferences[did]}")
-                print(f"  Following Count: {len(self.follow_notifications.get(did, set()))}")
-                print()
-            
-            # Start periodic sync
-            await self._start_sync_task()
-            
-            print("\n=== Initialization Complete ===\n")
-            
         except Exception as e:
-            print(f"❌ Error during initialization: {str(e)}")
+            print(f"Error during initialization: {str(e)}")
             raise
-            
-    async def _start_sync_task(self):
-        """Start the periodic subscription sync task."""
-        if self._sync_task is not None:
-            self._sync_task.cancel()
-            
-        self._shutdown = False
-        self._sync_task = asyncio.create_task(self._periodic_sync())
-        
-    async def _periodic_sync(self):
-        """Periodically sync subscriptions with OneSignal."""
-        while not self._shutdown:
-            try:
-                # Wait for sync interval
-                await asyncio.sleep(self.sync_interval)
-                
-                if self._shutdown:
-                    break
-                    
-                print("Starting periodic subscription sync...")
-                
-                # Fetch current subscriptions
-                current = await self._fetch_all_subscriptions()
-                current_dids = {sub['external_user_id'] for sub in current}
-                current_mapping = {sub['external_user_id']: sub['player_id'] for sub in current}
-                
-                # Find new and removed subscriptions
-                existing_dids = set(self.subscribed_users.keys())
-                new_dids = current_dids - existing_dids
-                removed_dids = existing_dids - current_dids
-                
-                # Add new subscriptions
-                for did in new_dids:
-                    player_id = current_mapping[did]
-                    if await _validate_subscription(player_id, did):
-                        self.add_user_subscription(did, player_id)
-                
-                # Remove old subscriptions
-                for did in removed_dids:
-                    self.remove_user_subscription(did)
-                
-                # Update last sync time
-                self.last_sync_time = datetime.datetime.now(datetime.timezone.utc)
-                print(f"Sync complete. Added: {len(new_dids)}, Removed: {len(removed_dids)}")
-                
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                print(f"Error during periodic sync: {e}")
-                # Wait a bit before retrying after error
-                await asyncio.sleep(60)
-                
+
     async def shutdown(self):
-        """Gracefully shutdown the processor."""
+        """Gracefully shutdown the processor with resource cleanup."""
         print("Shutting down FirehoseProcessor...")
         self._shutdown = True
         
+        # Cancel background tasks
         if self._sync_task is not None:
             self._sync_task.cancel()
             try:
@@ -307,12 +357,33 @@ class FirehoseProcessor:
                 pass
             self._sync_task = None
             
+        if self._cleanup_task is not None:
+            self._cleanup_task.cancel()
+            try:
+                await self._cleanup_task
+            except asyncio.CancelledError:
+                pass
+            self._cleanup_task = None
+        
+        # Close all connections
+        for conn in self._connection_pool:
+            try:
+                await conn.close()
+            except:
+                pass
+        self._connection_pool.clear()
+        
         # Clear all state
         self.subscribed_users.clear()
         self.follow_notifications.clear()
         self.muted_notifications.clear()
         self.time_preferences.clear()
         self.subscription_cache.clear()
+        self._last_notification_time.clear()
+        
+        # Force garbage collection
+        import gc
+        gc.collect()
         
         print("Shutdown complete")
 
@@ -483,11 +554,21 @@ class FirehoseProcessor:
                 await asyncio.sleep(5)  # Wait before retrying
 
     async def handle_record(self, uri: AtUri, record: dict, actor_did: AtUri):
-        """Handle a record from the firehose."""
+        """Handle a record from the firehose with optimized processing."""
         try:
             # Extract the record type and data
             record_type = record.get('$type')
+            if not record_type:
+                return
+                
+            # Skip processing if memory usage is too high
+            if await self._check_memory_usage() > self.max_memory_mb:
+                print("Skipping record processing due to high memory usage")
+                return
+                
             author_did = uri.hostname
+            if not author_did:
+                return
 
             # Find users who should be notified about this interaction
             relevant_users = await self.find_relevant_users(record_type, record, author_did, actor_did)
@@ -498,111 +579,120 @@ class FirehoseProcessor:
             print(f"Error handling record: {e}")
 
     async def find_relevant_users(self, record_type, post_data, author_did, actor_did):
-        """Find users who should be notified about this interaction.
-        
-        Args:
-            record_type (str): The type of record (e.g., 'app.bsky.feed.post')
-            post_data (dict): The post data from the firehose
-            author_did (str): The DID of the post's author
-            
-        Returns:
-            list: List of OneSignal player IDs for users who should be notified
-        """
+        """Find users who should be notified about this interaction with optimized filtering."""
         relevant_users = []
         
+        # Skip if no subscribed users
+        if not self.subscribed_users:
+            return relevant_users
+            
+        # Get current time once for all checks
+        now = datetime.datetime.now(datetime.timezone.utc)
+        
+        # Pre-filter muted notifications
+        active_mutes = {
+            did: info for did, info in self.muted_notifications.items()
+            if info['until'] > now
+        }
+        
         for user_did, player_id in self.subscribed_users.items():
-            # Skip if the interaction is from the user themselves
-            if user_did == author_did:
-                if actor_did == user_did:
-                    continue
-                
-            # Skip if notifications are muted
-            if self._is_muted(user_did, author_did):
-                continue
-                
-            # Skip if outside notification hours
-            if not self._is_notification_time(user_did):
-                continue
-
-            # Check different types of interactions
-            if record_type == 'app.bsky.feed.post':
-                # Check for mentions in the post
-                if _is_mentioned(user_did, post_data):
-                    relevant_users.append(player_id)
+            try:
+                # Skip if the interaction is from the user themselves
+                if user_did == actor_did:
                     continue
                     
-                # Check for replies to the user's posts
-                if _is_reply_to(user_did, post_data):
-                    relevant_users.append(player_id)
+                # Skip if notifications are muted
+                if user_did in active_mutes:
+                    mute_info = active_mutes[user_did]
+                    if (mute_info['muted_dids'] is None or 
+                        author_did in mute_info['muted_dids']):
+                        continue
+                
+                # Skip if outside notification hours
+                if not self._is_notification_time(user_did):
                     continue
+
+                # Efficient interaction type checking
+                should_notify = False
+                
+                if record_type == 'app.bsky.feed.post':
+                    should_notify = (
+                        _is_mentioned(user_did, post_data) or
+                        _is_reply_to(user_did, post_data) or
+                        _is_quote_of(user_did, post_data)
+                    )
+                elif record_type in ('app.bsky.feed.like', 'app.bsky.feed.repost'):
+                    should_notify = _is_users_content(user_did, post_data.get('subject'))
+                elif record_type in ('app.bsky.graph.follow', 'app.bsky.graph.block'):
+                    should_notify = post_data.get('subject') == user_did
+                elif record_type == 'app.bsky.feed.threadgate':
+                    should_notify = _is_in_thread_rules(user_did, post_data)
+                
+                # Check for opted-in follow notifications last
+                if not should_notify:
+                    follow_set = self.follow_notifications.get(user_did, set())
+                    should_notify = author_did in follow_set
+                
+                if should_notify:
+                    relevant_users.append(player_id)
                     
-                # Check for quotes of the user's posts
-                if _is_quote_of(user_did, post_data):
-                    relevant_users.append(player_id)
-                    continue
-
-            elif record_type == 'app.bsky.feed.like':
-                # Check if the like is on the user's post
-                if _is_users_content(user_did, post_data.get('subject')):
-                    relevant_users.append(player_id)
-                    continue
-
-            elif record_type == 'app.bsky.feed.repost':
-                # Check if the repost is of the user's post
-                if _is_users_content(user_did, post_data.get('subject')):
-                    relevant_users.append(player_id)
-                    continue
-
-            elif record_type == 'app.bsky.graph.follow':
-                # Check if the user is being followed
-                if post_data.get('subject') == user_did:
-                    relevant_users.append(player_id)
-                    continue
-
-            elif record_type == 'app.bsky.graph.block':
-                # Optionally notify users when they're blocked
-                if post_data.get('subject') == user_did:
-                    relevant_users.append(player_id)
-                    continue
-
-            elif record_type == 'app.bsky.feed.threadgate':
-                # Check if user is mentioned in thread rules
-                if _is_in_thread_rules(user_did, post_data):
-                    relevant_users.append(player_id)
-                    continue
-
-            # Check for opted-in follow notifications
-            if (user_did in self.follow_notifications and 
-                author_did in self.follow_notifications[user_did]):
-                relevant_users.append(player_id)
+            except Exception as e:
+                print(f"Error checking user {user_did}: {e}")
+                continue
                 
         return relevant_users
 
     async def send_notification(self, record, player_ids, record_type, actor_did):
-        """Send push notification via OneSignal."""
+        """Send push notification via OneSignal with rate limiting and batching."""
         try:
+            # Rate limiting check
+            now = datetime.datetime.now(datetime.timezone.utc)
+            for player_id in player_ids[:]:
+                last_time = self._last_notification_time.get(player_id)
+                if last_time and (now - last_time).total_seconds() < self._notification_cooldown:
+                    player_ids.remove(player_id)
+                    continue
+                self._last_notification_time[player_id] = now
+            
+            if not player_ids:
+                return
+                
             # Get the interaction message
             interaction_msg = self.interaction_types.get(record_type, 'interacted with your post')
             
             # Create notification content based on interaction type
             text = record.get('text', '')
+            if text:
+                text = text[:50] + "..." if len(text) > 50 else text
             
-            # Create the bsky.app URL
-            # The record URI will be constructed by the caller using AtUri
-            notification = {
-                'contents': {
-                    'en': f"Someone {interaction_msg}" + (f": {text[:50]}..." if text else "")
-                },
-                'include_player_ids': player_ids,
-                'headings': {'en': 'New Bluesky Interaction'},
-                'url': f"https://bsky.app/profile/{record.get('author')}/post/{record.get('rkey', '')}"
-            }
-            
-            try:
-                response = await onesignal_client.send_notification(notification)
-                print(f"Notification sent to {len(player_ids)} users: {response.body}")
-            except Exception as e:
-                print(f"OneSignal API error: {e}")
+            # Process notifications in batches to avoid memory spikes
+            batch_size = self.max_batch_size
+            for i in range(0, len(player_ids), batch_size):
+                batch_ids = player_ids[i:i + batch_size]
+                
+                notification = {
+                    'contents': {
+                        'en': f"Someone {interaction_msg}" + (f": {text}" if text else "")
+                    },
+                    'include_player_ids': batch_ids,
+                    'headings': {'en': 'New Bluesky Interaction'},
+                    'url': f"https://bsky.app/profile/{record.get('author')}/post/{record.get('rkey', '')}"
+                }
+                
+                try:
+                    response = await onesignal_client.send_notification(notification)
+                    print(f"Notification batch sent to {len(batch_ids)} users")
+                    
+                    # Check memory usage after each batch
+                    await self._check_memory_usage()
+                    
+                    # Small delay between batches
+                    if i + batch_size < len(player_ids):
+                        await asyncio.sleep(0.1)
+                        
+                except Exception as e:
+                    print(f"OneSignal API error for batch: {e}")
+                    continue
                 
         except Exception as e:
             print(f"Error preparing notification: {e}")
@@ -705,37 +795,90 @@ class FirehoseProcessor:
 
 
 async def main():
-    """Main entry point for local debugging of the firehose service."""
+    """Main entry point for the firehose service optimized for desktop background operation."""
     processor = None
+    
     try:
+        # Set up optimized event loop
+        import uvloop
+        import platform
+        if platform.system() != "Windows":
+            uvloop.install()
+        
+        # Configure logging for background operation
+        import logging
+        logging.basicConfig(
+            level=logging.INFO,
+            format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+            handlers=[
+                logging.FileHandler('firehose.log'),
+                logging.StreamHandler()
+            ]
+        )
+        logger = logging.getLogger('firehose')
+        
+        # Set up resource limits
+        import resource
+        import psutil
+        
+        # Get available memory
+        memory = psutil.virtual_memory()
+        available_mb = memory.available / 1024 / 1024
+        
+        # Set soft limit to 75% of available memory or 512MB, whichever is lower
+        memory_limit = min(int(available_mb * 0.75), 512) * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+        
+        logger.info(f"Starting firehose processor (Memory limit: {memory_limit/1024/1024:.1f}MB)")
+        
         # Initialize the processor
         processor = FirehoseProcessor()
-        
-        # Initialize with existing subscriptions
         await processor.initialize()
         
-        print("Starting firehose processor...")
-        print("Add your breakpoint on the 'for record in commit.ops:' line")
+        # Set up signal handlers for graceful shutdown
+        import signal
+        loop = asyncio.get_running_loop()
         
-        # Start processing the firehose
-        await processor.start()
+        def signal_handler():
+            logger.info("Shutdown signal received")
+            if processor:
+                loop.create_task(processor.shutdown())
         
-    except KeyboardInterrupt:
-        print("\nShutting down gracefully...")
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, signal_handler)
+        
+        # Start processing with automatic reconnection
+        retry_count = 0
+        max_retries = 3
+        retry_delay = 5
+        
+        while retry_count < max_retries:
+            try:
+                logger.info("Starting firehose processing")
+                await processor.start()
+            except Exception as e:
+                retry_count += 1
+                logger.error(f"Error in firehose processing (attempt {retry_count}/{max_retries}): {e}")
+                if retry_count < max_retries:
+                    logger.info(f"Retrying in {retry_delay} seconds...")
+                    await asyncio.sleep(retry_delay)
+                    retry_delay *= 2  # Exponential backoff
+                else:
+                    logger.error("Max retries reached, shutting down")
+                    break
+        
     except Exception as e:
-        print(f"Error in main: {e}")
+        logger.error(f"Fatal error in main: {e}")
         raise
     finally:
         if processor:
             await processor.shutdown()
+        logger.info("Firehose processor shutdown complete")
 
 if __name__ == "__main__":
-    # Set up logging for better debug output
-    import logging
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
+    # Set up optimized event loop policy
+    if platform.system() != "Windows":
+        uvloop.install()
     
     # Run the async main function
     asyncio.run(main())
