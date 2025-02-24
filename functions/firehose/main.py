@@ -1,8 +1,11 @@
 import asyncio
 import datetime
 import os
+import platform
+# import uvloop
 from typing import Dict, List, Tuple
-
+# import resource
+import psutil
 import pytz
 from atproto import (
     CAR,
@@ -800,10 +803,9 @@ async def main():
     
     try:
         # Set up optimized event loop
-        import uvloop
         import platform
-        if platform.system() != "Windows":
-            uvloop.install()
+        # if platform.system() != "Windows":
+        #     uvloop.install()
         
         # Configure logging for background operation
         import logging
@@ -815,11 +817,9 @@ async def main():
                 logging.StreamHandler()
             ]
         )
-        logger = logging.getLogger('firehose')
-        
+
         # Set up resource limits
-        import resource
-        import psutil
+
         
         # Get available memory
         memory = psutil.virtual_memory()
@@ -827,9 +827,9 @@ async def main():
         
         # Set soft limit to 75% of available memory or 512MB, whichever is lower
         memory_limit = min(int(available_mb * 0.75), 512) * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
+        # resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
         
-        logger.info(f"Starting firehose processor (Memory limit: {memory_limit/1024/1024:.1f}MB)")
+        #print(f"Starting firehose processor (Memory limit: {memory_limit/1024/1024:.1f}MB)")
         
         # Initialize the processor
         processor = FirehoseProcessor()
@@ -840,7 +840,7 @@ async def main():
         loop = asyncio.get_running_loop()
         
         def signal_handler():
-            logger.info("Shutdown signal received")
+            print("Shutdown signal received")
             if processor:
                 loop.create_task(processor.shutdown())
         
@@ -854,31 +854,31 @@ async def main():
         
         while retry_count < max_retries:
             try:
-                logger.info("Starting firehose processing")
+                print("Starting firehose processing")
                 await processor.start()
             except Exception as e:
                 retry_count += 1
-                logger.error(f"Error in firehose processing (attempt {retry_count}/{max_retries}): {e}")
+                print(f"Error in firehose processing (attempt {retry_count}/{max_retries}): {e}")
                 if retry_count < max_retries:
-                    logger.info(f"Retrying in {retry_delay} seconds...")
+                    print(f"Retrying in {retry_delay} seconds...")
                     await asyncio.sleep(retry_delay)
                     retry_delay *= 2  # Exponential backoff
                 else:
-                    logger.error("Max retries reached, shutting down")
+                    print("Max retries reached, shutting down")
                     break
         
     except Exception as e:
-        logger.error(f"Fatal error in main: {e}")
+        print (f"Fatal error in main: {e}")
         raise
     finally:
         if processor:
             await processor.shutdown()
-        logger.info("Firehose processor shutdown complete")
+        print("Firehose processor shutdown complete")
 
 if __name__ == "__main__":
     # Set up optimized event loop policy
-    if platform.system() != "Windows":
-        uvloop.install()
+    # if platform.system() != "Windows":
+    #     uvloop.install()
     
     # Run the async main function
     asyncio.run(main())
