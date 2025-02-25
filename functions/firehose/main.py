@@ -1,7 +1,8 @@
 import asyncio
 import datetime
 import os
-from typing import Dict, List, Tuple
+import time
+from typing import Dict, List, Tuple, Optional, Any, Callable
 
 import pytz
 from atproto import (
@@ -9,7 +10,8 @@ from atproto import (
     AsyncFirehoseSubscribeReposClient,
     AtUri,
     models,
-    parse_subscribe_repos_message
+    parse_subscribe_repos_message,
+    Client as AtprotoClient
 )
 from dotenv import load_dotenv
 from onesignal_sdk.client import AsyncClient as OneSignalClient
@@ -28,6 +30,10 @@ onesignal_client = OneSignalClient(
     rest_api_key=rest_api_key,
 )
 
+# Initialize AtProto client for profile lookups
+atproto_client = AtprotoClient()
+# Note: For production, you might want to authenticate the client
+# atproto_client.login(os.environ.get('BSKY_USERNAME'), os.environ.get('BSKY_PASSWORD'))
 
 def _is_users_content(user_did, subject):
     """Check if the subject refers to the user's content."""
@@ -187,6 +193,12 @@ class FirehoseProcessor:
             'app.bsky.graph.list': 'added you to a list',
             'app.bsky.feed.generator': 'included your post in their feed',
         }
+        
+        # Profile cache
+        self._profile_cache = {}  # {did: {'profile': {...}, 'timestamp': unix_time}}
+        self._profile_cache_ttl = 3600  # Cache profiles for 1 hour
+        self._profile_fetch_lock = asyncio.Lock()  # Lock for concurrent profile fetches
+        self._profile_fetch_semaphore = asyncio.Semaphore(5)  # Limit concurrent API calls
 
     async def _check_memory_usage(self):
         """Check current memory usage and trigger cleanup if needed."""
@@ -240,6 +252,26 @@ class FirehoseProcessor:
             for did, timestamp in self._last_notification_time.items()
             if timestamp > old_threshold
         }
+        
+        # Clean up profile cache - remove expired entries
+        async with self._profile_fetch_lock:
+            current_time = time.time()
+            expired_profiles = [
+                did for did, cache_entry in self._profile_cache.items()
+                if current_time - cache_entry['timestamp'] > self._profile_cache_ttl
+            ]
+            for did in expired_profiles:
+                del self._profile_cache[did]
+            
+            # If cache is still large, remove oldest entries
+            if len(self._profile_cache) > 1000:  # Arbitrary limit
+                # Sort by timestamp and keep only the 500 most recent
+                sorted_entries = sorted(
+                    self._profile_cache.items(),
+                    key=lambda x: x[1]['timestamp'],
+                    reverse=True
+                )
+                self._profile_cache = dict(sorted_entries[:500])
         
         # Close idle connections in pool
         for conn in self._connection_pool[:]:
@@ -681,6 +713,181 @@ class FirehoseProcessor:
                 
         return relevant_users
 
+    async def _get_author_info(self, actor_did, record=None):
+        """
+        Extract author information from record or fetch it using actor_did.
+        Uses caching to avoid repeated API calls for the same author.
+        
+        Args:
+            actor_did (str): The DID of the author
+            record (dict, optional): The record containing potential author info
+            
+        Returns:
+            dict: Author information with handle, displayName, and avatar
+        """
+        try:
+            # Try to extract from record first if available
+            if record and isinstance(record, dict):
+                # Check if author info is directly in the record
+                if 'author' in record and isinstance(record['author'], dict):
+                    author_info = {
+                        'handle': record['author'].get('handle', ''),
+                        'displayName': record['author'].get('displayName', ''),
+                        'avatar': record['author'].get('avatar', '')
+                    }
+                    # If we got complete info, update cache and return
+                    if author_info['handle']:
+                        await self._update_profile_cache(actor_did, author_info)
+                        return author_info
+                
+                # Check if it's in record.author format
+                author = record.get('author', {})
+                if isinstance(author, dict):
+                    author_info = {
+                        'handle': author.get('handle', ''),
+                        'displayName': author.get('displayName', ''),
+                        'avatar': author.get('avatar', '')
+                    }
+                    # If we got complete info, update cache and return
+                    if author_info['handle']:
+                        await self._update_profile_cache(actor_did, author_info)
+                        return author_info
+            
+            # Check cache before making API call
+            cached_info = await self._get_cached_profile(actor_did)
+            if cached_info:
+                return cached_info
+            
+            # If we couldn't extract from record or cache, fetch from API
+            return await self._fetch_profile_from_api(actor_did)
+            
+        except Exception as e:
+            print(f"Error extracting author info: {e}")
+            # Return default values on error
+            return {
+                'handle': '',
+                'displayName': '',
+                'avatar': ''
+            }
+    
+    async def _update_profile_cache(self, did: str, profile_info: dict) -> None:
+        """
+        Update the profile cache with new information.
+        
+        Args:
+            did (str): The DID of the profile
+            profile_info (dict): The profile information to cache
+        """
+        async with self._profile_fetch_lock:
+            self._profile_cache[did] = {
+                'profile': profile_info,
+                'timestamp': time.time()
+            }
+    
+    async def _get_cached_profile(self, did: str) -> Optional[dict]:
+        """
+        Get a profile from cache if it exists and is not expired.
+        
+        Args:
+            did (str): The DID of the profile to retrieve
+            
+        Returns:
+            Optional[dict]: The cached profile or None if not found/expired
+        """
+        async with self._profile_fetch_lock:
+            cache_entry = self._profile_cache.get(did)
+            if not cache_entry:
+                return None
+                
+            # Check if cache entry is expired
+            if time.time() - cache_entry['timestamp'] > self._profile_cache_ttl:
+                # Remove expired entry
+                del self._profile_cache[did]
+                return None
+                
+            return cache_entry['profile']
+    
+    async def _fetch_profile_from_api(self, did: str) -> dict:
+        """
+        Fetch profile information from the Bluesky API with retry logic.
+        
+        Args:
+            did (str): The DID of the profile to fetch
+            
+        Returns:
+            dict: The profile information or empty defaults if not found
+        """
+        default_profile = {
+            'handle': '',
+            'displayName': '',
+            'avatar': ''
+        }
+        
+        # Use semaphore to limit concurrent API calls
+        async with self._profile_fetch_semaphore:
+            max_retries = 3
+            retry_delay = 1  # Start with 1 second delay
+            
+            for attempt in range(max_retries):
+                try:
+                    # Check if we already have a cached result (might have been added by another concurrent request)
+                    cached = await self._get_cached_profile(did)
+                    if cached:
+                        return cached
+                    
+                    # Fetch profile from API
+                    response = await asyncio.to_thread(
+                        lambda: atproto_client.com.atproto.identity.resolve_handle({'handle': did})
+                    )
+                    
+                    if not response or not response.get('did'):
+                        # If we couldn't resolve the handle, try getting the profile directly
+                        profile_response = await asyncio.to_thread(
+                            lambda: atproto_client.app.bsky.actor.get_profile({'actor': did})
+                        )
+                        
+                        if profile_response:
+                            profile = profile_response
+                            profile_info = {
+                                'handle': profile.get('handle', ''),
+                                'displayName': profile.get('displayName', ''),
+                                'avatar': profile.get('avatar', '')
+                            }
+                            # Cache the result
+                            await self._update_profile_cache(did, profile_info)
+                            return profile_info
+                    
+                    # If we got a DID but no profile, try getting the profile
+                    if response and response.get('did'):
+                        profile_response = await asyncio.to_thread(
+                            lambda: atproto_client.app.bsky.actor.get_profile({'actor': response['did']})
+                        )
+                        
+                        if profile_response:
+                            profile = profile_response
+                            profile_info = {
+                                'handle': profile.get('handle', ''),
+                                'displayName': profile.get('displayName', ''),
+                                'avatar': profile.get('avatar', '')
+                            }
+                            # Cache the result
+                            await self._update_profile_cache(did, profile_info)
+                            return profile_info
+                    
+                    # If we got here, we couldn't get the profile
+                    return default_profile
+                    
+                except Exception as e:
+                    if attempt < max_retries - 1:
+                        # Exponential backoff
+                        await asyncio.sleep(retry_delay)
+                        retry_delay *= 2
+                    else:
+                        print(f"Failed to fetch profile for {did} after {max_retries} attempts: {e}")
+                        return default_profile
+            
+            return default_profile
+
     async def send_notification(self, record, player_ids, record_type, actor_did):
         """Send push notification via OneSignal with rate limiting and batching."""
         try:
@@ -704,6 +911,12 @@ class FirehoseProcessor:
             if text:
                 text = text[:50] + "..." if len(text) > 50 else text
             
+            # Get author information
+            author_info = await self._get_author_info(actor_did, record)
+            author_handle = author_info.get('handle', '')
+            author_display_name = author_info.get('displayName', '')
+            author_avatar = author_info.get('avatar', '')
+            
             # Process notifications in batches to avoid memory spikes
             batch_size = self.max_batch_size
             for i in range(0, len(player_ids), batch_size):
@@ -715,7 +928,17 @@ class FirehoseProcessor:
                     },
                     'include_player_ids': batch_ids,
                     'headings': {'en': 'New Bluesky Interaction'},
-                    'url': f"https://bsky.app/profile/{record.get('author')}/post/{record.get('rkey', '')}"
+                    'url': f"https://bsky.app/profile/{record.get('author')}/post/{record.get('rkey', '')}",
+                    'data': {
+                    'authorDid': actor_did,
+                    'authorHandle': author_handle,
+                    'authorDisplayName': author_display_name,
+                    'authorAvatar': author_avatar,
+                    'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
+                    'cid': str(record.get('cid', '')),
+                    'uri': str(record.get('uri', '')),
+                    'text': text,
+                    }
                 }
                 
                 try:
