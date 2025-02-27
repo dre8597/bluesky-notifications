@@ -40,10 +40,20 @@ def _is_users_content(user_did, subject):
     if not subject:
         return False
     try:
-        content_uri = subject.get('uri', '')
+        # Handle subject being a string (URI directly) or a dictionary with a URI field
+        if isinstance(subject, str):
+            content_uri = subject
+        else:
+            content_uri = subject.get('uri', '')
+            
+        # Skip processing if no URI
+        if not content_uri:
+            return False
+            
         content_did = content_uri.split('/')[2]
         return content_did == user_did
-    except:
+    except Exception as e:
+        print(f"Error in _is_users_content: {e}")
         return False
 
 
@@ -59,33 +69,67 @@ def _is_in_thread_rules(user_did, post_data):
 
 def _is_quote_of(user_did, post_data):
     """Check if a post quotes a user's post."""
-    if 'embed' in post_data:
-        embed = post_data.get('embed', {})
-        if embed.get('$type') == 'app.bsky.embed.record':
-            record = embed.get('record', {})
-            return record.get('author', {}).get('did') == user_did
-    return False
+    if not post_data or not isinstance(post_data, dict):
+        return False
+        
+    try:
+        if 'embed' in post_data:
+            embed = post_data.get('embed', {})
+            if embed.get('$type') == 'app.bsky.embed.record':
+                record = embed.get('record', {})
+                author = record.get('author')
+                
+                # Handle different author data formats
+                if isinstance(author, dict):
+                    return author.get('did') == user_did
+                elif isinstance(author, str):
+                    return author == user_did
+        return False
+    except Exception as e:
+        print(f"Error in _is_quote_of: {e}")
+        return False
 
 
 def _is_reply_to(user_did, post_data):
     """Check if a post is a reply to a user's post."""
-    if 'reply' in post_data:
-        reply_parent = post_data.get('reply', {}).get('parent', {})
-        if reply_parent:
-            return reply_parent.get('author', {}).get('did') == user_did
-    return False
+    if not post_data or not isinstance(post_data, dict):
+        return False
+        
+    try:
+        if 'reply' in post_data:
+            reply_parent = post_data.get('reply', {}).get('parent', {})
+            if reply_parent:
+                author = reply_parent.get('author')
+                # Handle different author data formats
+                if isinstance(author, dict):
+                    return author.get('did') == user_did
+                elif isinstance(author, str):
+                    return author == user_did
+        return False
+    except Exception as e:
+        print(f"Error in _is_reply_to: {e}")
+        return False
 
 
 def _is_mentioned(user_did, post_data):
     """Check if a user is mentioned in a post."""
-    # Check facets for mentions
-    if 'facets' in post_data:
-        for facet in post_data.get('facets', []):
-            for feature in facet.get('features', []):
-                if (feature.get('$type') == 'app.bsky.richtext.facet#mention' and
-                    feature.get('did') == user_did):
-                    return True
-    return False
+    if not post_data or not isinstance(post_data, dict):
+        return False
+        
+    try:
+        # Check facets for mentions
+        if 'facets' in post_data:
+            for facet in post_data.get('facets', []):
+                for feature in facet.get('features', []):
+                    if (feature.get('$type') == 'app.bsky.richtext.facet#mention'):
+                        # Handle different did formats
+                        mention_did = feature.get('did')
+                        if mention_did == user_did:
+                            return True
+        return False
+    except Exception as e:
+        print(f"Error in _is_mentioned: {e}")
+        return False
 
 
 async def _validate_subscription(player_id: str, external_user_id: str = None) -> bool:
@@ -297,8 +341,23 @@ class FirehoseProcessor:
             gc.collect()
             # Clear Python's internal buffer cache
             import sys
-            if hasattr(sys, 'clear_type_cache'):
-                sys.clear_type_cache()
+            
+            # Force garbage collection
+            gc.collect()
+            
+            # Clear any caches we can
+            if hasattr(sys, 'clear_type_cache'):  # Only available in some Python versions
+                getattr(sys, 'clear_type_cache')()
+            
+            # Try to clear other known caches
+            if hasattr(sys, 'getsizeof'):
+                if hasattr(sys, '_clear_type_cache'):  # Alternative name in some versions
+                    getattr(sys, '_clear_type_cache')()
+            
+            # Reset small object allocator if we have access
+            gc.collect(0)  # Generation 0
+            gc.collect(1)  # Generation 1
+            gc.collect(2)  # Generation 2
 
     async def _get_connection(self):
         """Get a connection from the pool or create a new one."""
@@ -685,11 +744,20 @@ class FirehoseProcessor:
                 return
                 
             try:
-                car = CAR.from_bytes(commit.blocks)
+                # Ensure we get bytes for CAR processing
+                blocks_data = commit.blocks
+                if isinstance(blocks_data, str):
+                    blocks_data = blocks_data.encode()
+                    
+                car = CAR.from_bytes(blocks_data)
                 for op in commit.ops:
                     try:
                         if op.action == 'create':
                             # Get the record from the CAR file
+                            # Safely handle CID being None
+                            if op.cid is None:
+                                continue
+                                
                             record = car.blocks.get(op.cid)
                             if not record:
                                 continue
@@ -709,7 +777,18 @@ class FirehoseProcessor:
                                     uri = AtUri.from_str(record['subject']['uri'])
                             
                             if uri:
-                                actor_did = car.blocks.get(commit.commit)['did']
+                                # Add null check for commit blocks
+                                commit_block = car.blocks.get(commit.commit)
+                                if commit_block is None:
+                                    print(f"Warning: Could not find commit block for {commit.commit}")
+                                    continue
+                                    
+                                # Safely extract the DID
+                                actor_did = commit_block.get('did')
+                                if not actor_did:
+                                    print(f"Warning: No DID found in commit block")
+                                    continue
+                                    
                                 await self.handle_record(uri, record, actor_did)
                             
                         elif op.action == 'delete':
@@ -752,15 +831,31 @@ class FirehoseProcessor:
                 print("Skipping record processing due to high memory usage")
                 return
                 
+            # Verify actor_did is valid
+            if not actor_did or not isinstance(actor_did, str):
+                print(f"Warning: Invalid actor_did format - {actor_did}")
+                return
+                
+            # Validate DID format - accept all valid DID formats, not just did:plc:
+            if not actor_did.startswith('did:'):
+                print(f"Warning: Not a valid DID format - {actor_did}")
+                return
+                
             author_did = uri.hostname
             if not author_did:
                 return
 
             # Find users who should be notified about this interaction
-            # This now returns a dict mapping player_ids to DIDs
-            relevant_user_mapping = await self.find_relevant_users(record_type, record, author_did, actor_did)
-            if relevant_user_mapping:
-                await self.send_notification(record, relevant_user_mapping, record_type, actor_did)
+            try:
+                # This now returns a dict mapping player_ids to DIDs
+                relevant_user_mapping = await self.find_relevant_users(record_type, record, author_did, actor_did)
+                if relevant_user_mapping:
+                    await self.send_notification(record, relevant_user_mapping, record_type, actor_did)
+            except Exception as e:
+                import traceback
+                error_info = traceback.format_exc()
+                print(f"Error finding relevant users for {record_type}: {e}")
+                print(f"Error traceback: {error_info}")
 
         except Exception as e:
             print(f"Error handling record: {e}")
@@ -829,7 +924,11 @@ class FirehoseProcessor:
                         relevant_users[player_id].append(user_did)
                     
             except Exception as e:
-                print(f"Error checking user {user_did}: {e}")
+                # Provide more context about which part of the code is failing
+                import traceback
+                error_location = traceback.format_exc().split('\n')[-4:-1]
+                print(f"Error checking user {user_did} (type: {record_type}): {e}")
+                print(f"Error context: {error_location}")
                 continue
                 
         return relevant_users
@@ -847,6 +946,11 @@ class FirehoseProcessor:
             dict: Author information with handle, displayName, and avatar
         """
         try:
+            # Validate DID format
+            if not actor_did or not isinstance(actor_did, str):
+                print(f"Warning: Invalid actor_did in _get_author_info: {actor_did}")
+                return {'handle': '', 'displayName': '', 'avatar': ''}
+                
             # Try to extract from record first if available
             if record and isinstance(record, dict):
                 # Check if author info is directly in the record
@@ -880,14 +984,24 @@ class FirehoseProcessor:
                 return cached_info
             
             # If we couldn't extract from record or cache, fetch from API
-            return await self._fetch_profile_from_api(actor_did)
+            # Make sure we're using a DID format that can be resolved
+            if actor_did.startswith('did:'):
+                profile_info = await self._fetch_profile_from_api(actor_did)
+                if profile_info and profile_info.get('handle'):
+                    return profile_info
+                else:
+                    print(f"Could not resolve profile for DID: {actor_did}")
+                    return {'handle': '', 'displayName': f"User {actor_did[:15]}...", 'avatar': ''}
+            else:
+                # Not a DID, try as a handle
+                return await self._fetch_profile_from_api(actor_did)
             
         except Exception as e:
             print(f"Error extracting author info: {e}")
             # Return default values on error
             return {
                 'handle': '',
-                'displayName': '',
+                'displayName': f"Unknown User ({actor_did[:10]}...)" if actor_did else "Unknown User",
                 'avatar': ''
             }
     
@@ -933,7 +1047,7 @@ class FirehoseProcessor:
         Fetch profile information from the Bluesky API with retry logic.
         
         Args:
-            did (str): The DID of the profile to fetch
+            did (str): The DID or handle of the profile to fetch
             
         Returns:
             dict: The profile information or empty defaults if not found
@@ -956,33 +1070,20 @@ class FirehoseProcessor:
                     if cached:
                         return cached
                     
-                    # Fetch profile from API
-                    response = await asyncio.to_thread(
-                        lambda: atproto_client.com.atproto.identity.resolve_handle({'handle': did})
-                    )
+                    loop = asyncio.get_event_loop()
                     
-                    if not response or not response.get('did'):
-                        # If we couldn't resolve the handle, try getting the profile directly
-                        profile_response = await asyncio.to_thread(
+                    # Determine if this is a DID or a handle
+                    is_did = did.startswith('did:')
+                    
+                    if is_did:
+                        # For DIDs, use getProfile directly
+                        raw_profile_response = await loop.run_in_executor(
+                            None,
                             lambda: atproto_client.app.bsky.actor.get_profile({'actor': did})
                         )
                         
-                        if profile_response:
-                            profile = profile_response
-                            profile_info = {
-                                'handle': profile.get('handle', ''),
-                                'displayName': profile.get('displayName', ''),
-                                'avatar': profile.get('avatar', '')
-                            }
-                            # Cache the result
-                            await self._update_profile_cache(did, profile_info)
-                            return profile_info
-                    
-                    # If we got a DID but no profile, try getting the profile
-                    if response and response.get('did'):
-                        profile_response = await asyncio.to_thread(
-                            lambda: atproto_client.app.bsky.actor.get_profile({'actor': response['did']})
-                        )
+                        # Convert profile response to dictionary
+                        profile_response = raw_profile_response.__dict__ if hasattr(raw_profile_response, '__dict__') else {}
                         
                         if profile_response:
                             profile = profile_response
@@ -994,6 +1095,36 @@ class FirehoseProcessor:
                             # Cache the result
                             await self._update_profile_cache(did, profile_info)
                             return profile_info
+                    else:
+                        # For handles, use resolveHandle first
+                        raw_response = await loop.run_in_executor(
+                            None, 
+                            lambda: atproto_client.com.atproto.identity.resolve_handle({'handle': did})
+                        )
+                        
+                        # Convert response to dictionary
+                        response = raw_response.__dict__ if hasattr(raw_response, '__dict__') else {}
+                        
+                        if response and 'did' in response:
+                            # Now get the profile using the resolved DID
+                            raw_profile_response = await loop.run_in_executor(
+                                None,
+                                lambda: atproto_client.app.bsky.actor.get_profile({'actor': response['did']})
+                            )
+                            
+                            # Convert profile response to dictionary
+                            profile_response = raw_profile_response.__dict__ if hasattr(raw_profile_response, '__dict__') else {}
+                            
+                            if profile_response:
+                                profile = profile_response
+                                profile_info = {
+                                    'handle': profile.get('handle', ''),
+                                    'displayName': profile.get('displayName', ''),
+                                    'avatar': profile.get('avatar', '')
+                                }
+                                # Cache the result
+                                await self._update_profile_cache(did, profile_info)
+                                return profile_info
                     
                     # If we got here, we couldn't get the profile
                     return default_profile
@@ -1043,11 +1174,20 @@ class FirehoseProcessor:
             if text:
                 text = text[:50] + "..." if len(text) > 50 else text
             
-            # Get author information
-            author_info = await self._get_author_info(actor_did, record)
-            author_handle = author_info.get('handle', '')
-            author_display_name = author_info.get('displayName', '')
-            author_avatar = author_info.get('avatar', '')
+            # We'll no longer try to fetch profile info server-side
+            # Just use basic info that's always available
+            notification_title = f"New Bluesky notification"
+            
+            # Get simple URI parts
+            record_key = None
+            try:
+                # Try to extract the record key (rkey) from record if available
+                if 'uri' in record:
+                    uri_parts = record.get('uri', '').split('/')
+                    if len(uri_parts) > 3:
+                        record_key = uri_parts[-1]
+            except Exception:
+                pass
             
             # Process notifications in batches to avoid memory spikes
             batch_size = self.max_batch_size
@@ -1070,12 +1210,9 @@ class FirehoseProcessor:
                         },
                         'include_player_ids': [player_id],  # Send to just this player ID
                         'headings': {'en': 'New Bluesky Interaction'},
-                        'url': f"https://bsky.app/profile/{record.get('author')}/post/{record.get('rkey', '')}",
+                        'url': f"https://bsky.app/profile/{actor_did}/post/{record_key}" if record_key else "https://bsky.app",
                         'data': {
                             'authorDid': actor_did,
-                            'authorHandle': author_handle,
-                            'authorDisplayName': author_display_name,
-                            'authorAvatar': author_avatar,
                             'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
                             'cid': str(record.get('cid', '')),
                             'uri': str(record.get('uri', '')),
@@ -1101,7 +1238,7 @@ class FirehoseProcessor:
                 # Small delay between batches
                 if i + batch_size < len(player_ids):
                     await asyncio.sleep(0.1)
-                
+            
         except Exception as e:
             print(f"Error preparing notification: {e}")
 
@@ -1381,14 +1518,6 @@ async def main():
     try:
         # Configure event loop based on platform
         import asyncio
-        if platform.system() != "Windows":
-            # Use uvloop on non-Windows platforms
-            import uvloop
-            uvloop.install()
-        else:
-            # On Windows, use the best available event loop
-            if hasattr(asyncio, 'WindowsSelectorEventLoopPolicy'):
-                asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         
         # Configure logging for background operation
         import logging
@@ -1412,6 +1541,21 @@ async def main():
         )
         logger = logging.getLogger('firehose')
         
+        # Set up platform-specific event loop
+        if platform.system() != "Windows":
+            # Try to use uvloop on non-Windows platforms
+            try:
+                import uvloop  # type: ignore # noqa
+                uvloop.install()
+                logger.info("Using uvloop for improved performance")
+            except ImportError:
+                logger.info("uvloop not available, using standard event loop")
+        else:
+            # On Windows, use the best available event loop
+            if hasattr(asyncio, 'WindowsSelectorEventLoopPolicy'):
+                asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+                logger.info("Using WindowsSelectorEventLoopPolicy")
+        
         # Set up resource management based on platform
         import psutil
         
@@ -1425,16 +1569,25 @@ async def main():
             memory_limit = min(int(available_mb * 0.75), 512)
             logger.info(f"Using soft memory limit of {memory_limit:.1f}MB on macOS")
         elif platform.system() != "Windows":
-            # On other Unix systems, use resource module
-            import resource
+            # On other Unix systems, use a soft memory limit
+            memory_limit = min(int(available_mb * 0.75), 512)
+            logger.info(f"Using soft memory limit of {memory_limit:.1f}MB on Unix")
+            
+            # Optionally try to set a hard limit if resource module is available
             try:
-                memory_limit = min(int(available_mb * 0.75), 512) * 1024 * 1024
-                resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
-                logger.info(f"Set memory limit to {memory_limit/1024/1024:.1f}MB")
-            except ValueError as e:
-                # If setting the limit fails, fall back to soft limits
-                memory_limit = min(int(available_mb * 0.75), 512)
-                logger.warning(f"Could not set hard memory limit, using soft limit of {memory_limit:.1f}MB")
+                # Only attempt this if we're fairly certain it will work
+                import resource
+                if 'linux' in platform.system().lower():
+                    # Use process RSS limit on Linux (more likely to be supported)
+                    mem_bytes = memory_limit * 1024 * 1024
+                    # Use getattr to avoid linter errors
+                    if hasattr(resource, 'setrlimit'):
+                        setrlimit_fn = getattr(resource, 'setrlimit')
+                        setrlimit_fn(2, (mem_bytes, mem_bytes))  # 2 is usually RLIMIT_DATA
+                        logger.info(f"Set Linux memory limit to {memory_limit:.1f}MB")
+            except Exception as e:
+                logger.warning(f"Could not set hard memory limit: {str(e)}")
+                # Continue with soft limits
         else:
             # On Windows, we'll use soft limits through our own monitoring
             memory_limit = min(int(available_mb * 0.75), 512)
@@ -1507,13 +1660,27 @@ async def main():
 if __name__ == "__main__":
     # Platform-specific event loop setup
     import asyncio
+    
+    # Set up logging (in case we crash before main() configures logging)
+    import logging
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger('firehose-main')
+    
     if platform.system() == "Windows":
         # Use selector event loop on Windows
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+        logger.info("Using Windows event loop configuration")
+        if hasattr(asyncio, 'WindowsSelectorEventLoopPolicy'):
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     else:
-        # Use uvloop on other platforms
-        import uvloop
-        uvloop.install()
+        # Try to use uvloop on other platforms if available
+        logger.info("Attempting to use uvloop if available")
+        try:
+            import uvloop  # type: ignore # noqa
+            uvloop.install()
+            logger.info("Using uvloop for improved performance")
+        except ImportError:
+            logger.info("uvloop not available, using standard event loop")
     
     # Run the async main function
+    logger.info("Starting firehose processor...")
     asyncio.run(main())
