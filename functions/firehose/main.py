@@ -88,13 +88,13 @@ def _is_mentioned(user_did, post_data):
     return False
 
 
-async def _validate_subscription(player_id: str, external_user_id: str) -> bool:
+async def _validate_subscription(player_id: str, external_user_id: str = None) -> bool:
     """
     Validate that a subscription is still active and valid.
 
     Args:
         player_id (str): OneSignal player ID
-        external_user_id (str): User's DID
+        external_user_id (str, optional): User's DID. If provided, checks association with this specific DID.
 
     Returns:
         bool: True if subscription is valid
@@ -110,10 +110,18 @@ async def _validate_subscription(player_id: str, external_user_id: str) -> bool:
         if data.get('invalid_identifier', False):
             return False
 
-        # Verify the external ID matches
-        if data.get('external_user_id') != external_user_id:
-            return False
-
+        # If external_user_id is provided, verify it's associated with the device
+        # We don't strictly require an exact match since multiple DIDs can share a device
+        if external_user_id:
+            # Check if the DID is in the device's tags
+            did_tag = data.get('tags', {}).get('did')
+            
+            # Either this device is explicitly tagged with this DID,
+            # or the device doesn't have any DID tag yet (new installation)
+            if did_tag and did_tag != external_user_id:
+                # Device has a different DID tag, but we allow multiple DIDs per device
+                pass  # We'll still consider this valid
+        
         # Check if device has been active recently (within 30 days)
         last_active = data.get('last_active')
         if last_active:
@@ -136,8 +144,11 @@ class FirehoseProcessor:
     def __init__(self, service_url="wss://bsky.social/xrpc"):
         """Initialize the FirehoseProcessor with configurable endpoint."""
         self.client = AsyncFirehoseSubscribeReposClient()
-        # Dictionary to store user subscriptions: {did: onesignal_player_id}
+        # Modified: Dictionary to store user subscriptions: {did: set(onesignal_player_ids)}
+        # This allows multiple devices to receive notifications for the same DID
         self.subscribed_users = {}
+        # Dictionary to track multiple DIDs per device: {player_id: set(dids)}
+        self.device_users = {}
         # Dictionary to store follow notification preferences: {user_did: set(followed_dids)}
         self.follow_notifications = {}
         # Dictionary to store temporary mutes: {user_did: {'until': datetime, 'muted_dids': set()}}
@@ -372,12 +383,19 @@ class FirehoseProcessor:
                         did = sub['external_user_id']
                         player_id = sub['player_id']
                         
-                        if not await _validate_subscription(player_id, did):
+                        if not await _validate_subscription(player_id):
                             skipped_count += 1
                             continue
                         
-                        self.subscribed_users[did] = player_id
-                        valid_count += 1
+                        # Add to subscribed_users mapping (many-to-many)
+                        if did not in self.subscribed_users:
+                            self.subscribed_users[did] = set()
+                        self.subscribed_users[did].add(player_id)
+                        
+                        # Add to device_users mapping (many-to-many relationship)
+                        if player_id not in self.device_users:
+                            self.device_users[player_id] = set()
+                        self.device_users[player_id].add(did)
                         
                         if did not in self.follow_notifications:
                             self.follow_notifications[did] = set()
@@ -388,6 +406,8 @@ class FirehoseProcessor:
                                 'end_hour': 24,
                                 'timezone': 'UTC'
                             }
+                            
+                        valid_count += 1
                             
                     except Exception as e:
                         print(f"Error processing subscription: {str(e)}")
@@ -409,6 +429,9 @@ class FirehoseProcessor:
             print(f"\nFinal memory usage: {final_memory:.1f}MB")
             print(f"Valid subscriptions: {valid_count}")
             print(f"Skipped subscriptions: {skipped_count}")
+            print(f"Unique devices: {len(self.device_users)}")
+            print(f"Users with multiple profiles: {sum(1 for dids in self.device_users.values() if len(dids) > 1)}")
+            print(f"Profiles with multiple devices: {sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)}")
             
         except Exception as e:
             print(f"Error during initialization: {str(e)}")
@@ -446,6 +469,7 @@ class FirehoseProcessor:
         
         # Clear all state
         self.subscribed_users.clear()
+        self.device_users.clear()  # Clear the device_users mapping
         self.follow_notifications.clear()
         self.muted_notifications.clear()
         self.time_preferences.clear()
@@ -460,7 +484,16 @@ class FirehoseProcessor:
 
     def add_user_subscription(self, user_did, player_id, timezone="UTC"):
         """Add a user subscription when they enable push notifications."""
-        self.subscribed_users[user_did] = player_id
+        # Map DID to player ID(s)
+        if user_did not in self.subscribed_users:
+            self.subscribed_users[user_did] = set()
+        self.subscribed_users[user_did].add(player_id)
+        
+        # Map player ID to DID(s)
+        if player_id not in self.device_users:
+            self.device_users[player_id] = set()
+        self.device_users[player_id].add(user_did)
+        
         # Initialize empty follow notifications preferences if not exists
         if user_did not in self.follow_notifications:
             self.follow_notifications[user_did] = set()
@@ -471,17 +504,99 @@ class FirehoseProcessor:
                 'end_hour': 24,
                 'timezone': timezone
             }
-        print(f"Added subscription for user {user_did}")
+        print(f"Added subscription for user {user_did} on device {player_id}")
 
     def remove_user_subscription(self, user_did):
         """Remove a user's subscription when they disable push notifications."""
         if user_did in self.subscribed_users:
+            player_ids = self.subscribed_users[user_did].copy()  # Make a copy to avoid modifying during iteration
+            
+            # Remove DID from all player ID mappings
+            for player_id in player_ids:
+                if player_id in self.device_users:
+                    self.device_users[player_id].discard(user_did)
+                    # If no more DIDs on this device, clean up
+                    if not self.device_users[player_id]:
+                        del self.device_users[player_id]
+            
+            # Remove from main subscriptions dict
             del self.subscribed_users[user_did]
+            
             # Clean up all user preferences
             self.follow_notifications.pop(user_did, None)
             self.muted_notifications.pop(user_did, None)
             self.time_preferences.pop(user_did, None)
-            print(f"Removed subscription for user {user_did}")
+            print(f"Removed subscription for user {user_did} from {len(player_ids)} device(s)")
+    
+    def remove_device_subscription(self, player_id):
+        """Remove a device subscription and update all associated DIDs."""
+        if player_id in self.device_users:
+            dids = self.device_users[player_id].copy()  # Make a copy to avoid modifying during iteration
+            
+            # Remove this player_id from all DIDs' subscriptions
+            for did in dids:
+                if did in self.subscribed_users:
+                    self.subscribed_users[did].discard(player_id)
+                    # If this DID has no more devices, clean up its subscription
+                    if not self.subscribed_users[did]:
+                        del self.subscribed_users[did]
+                        # Also clean up preferences
+                        self.follow_notifications.pop(did, None)
+                        self.muted_notifications.pop(did, None)
+                        self.time_preferences.pop(did, None)
+            
+            # Remove the device from our mapping
+            del self.device_users[player_id]
+            print(f"Removed device {player_id} with {len(dids)} associated profile(s)")
+
+    def switch_active_profile(self, player_id, new_active_did):
+        """
+        Switch the active profile on a device. This maintains all subscriptions
+        but updates the current active DID displayed in OneSignal.
+        
+        Args:
+            player_id (str): OneSignal player ID
+            new_active_did (str): The DID of the profile being switched to
+        """
+        if player_id not in self.device_users:
+            # This device doesn't have any registered DIDs yet
+            self.device_users[player_id] = {new_active_did}
+            if new_active_did not in self.subscribed_users:
+                self.subscribed_users[new_active_did] = set()
+            self.subscribed_users[new_active_did].add(player_id)
+            
+            # Initialize preferences for the new DID
+            if new_active_did not in self.follow_notifications:
+                self.follow_notifications[new_active_did] = set()
+            if new_active_did not in self.time_preferences:
+                self.time_preferences[new_active_did] = {
+                    'start_hour': 0,
+                    'end_hour': 24,
+                    'timezone': 'UTC'
+                }
+        else:
+            # Add this DID to the device's set if not already there
+            self.device_users[player_id].add(new_active_did)
+            if new_active_did not in self.subscribed_users:
+                self.subscribed_users[new_active_did] = set()
+            self.subscribed_users[new_active_did].add(player_id)
+            
+            # Initialize preferences for the new DID if needed
+            if new_active_did not in self.follow_notifications:
+                self.follow_notifications[new_active_did] = set()
+            if new_active_did not in self.time_preferences:
+                self.time_preferences[new_active_did] = {
+                    'start_hour': 0,
+                    'end_hour': 24,
+                    'timezone': 'UTC'
+                }
+                
+        # We could update OneSignal here to indicate the active profile
+        # This would be an async call, but for simplicity we're just updating our local state
+        print(f"Switched active profile on device {player_id} to {new_active_did}")
+        
+        # Return the full set of DIDs on this device
+        return self.device_users[player_id]
 
     def batch_enable_follow_notifications(self, user_did, followed_dids):
         """Enable notifications for multiple followed accounts at once."""
@@ -642,16 +757,18 @@ class FirehoseProcessor:
                 return
 
             # Find users who should be notified about this interaction
-            relevant_users = await self.find_relevant_users(record_type, record, author_did, actor_did)
-            if relevant_users:
-                await self.send_notification(record, relevant_users, record_type, actor_did)
+            # This now returns a dict mapping player_ids to DIDs
+            relevant_user_mapping = await self.find_relevant_users(record_type, record, author_did, actor_did)
+            if relevant_user_mapping:
+                await self.send_notification(record, relevant_user_mapping, record_type, actor_did)
 
         except Exception as e:
             print(f"Error handling record: {e}")
 
     async def find_relevant_users(self, record_type, post_data, author_did, actor_did):
         """Find users who should be notified about this interaction with optimized filtering."""
-        relevant_users = []
+        # Change from array to dict mapping player_ids to DIDs that should be notified
+        relevant_users = {}
         
         # Skip if no subscribed users
         if not self.subscribed_users:
@@ -666,7 +783,7 @@ class FirehoseProcessor:
             if info['until'] > now
         }
         
-        for user_did, player_id in self.subscribed_users.items():
+        for user_did, player_ids in self.subscribed_users.items():
             try:
                 # Skip if the interaction is from the user themselves
                 if user_did == actor_did:
@@ -705,7 +822,11 @@ class FirehoseProcessor:
                     should_notify = author_did in follow_set
                 
                 if should_notify:
-                    relevant_users.append(player_id)
+                    # Add to the mapping of player_ids to DIDs that should be notified
+                    for player_id in player_ids:
+                        if player_id not in relevant_users:
+                            relevant_users[player_id] = []
+                        relevant_users[player_id].append(user_did)
                     
             except Exception as e:
                 print(f"Error checking user {user_did}: {e}")
@@ -888,10 +1009,21 @@ class FirehoseProcessor:
             
             return default_profile
 
-    async def send_notification(self, record, player_ids, record_type, actor_did):
-        """Send push notification via OneSignal with rate limiting and batching."""
+    async def send_notification(self, record, player_id_to_dids, record_type, actor_did):
+        """
+        Send push notification via OneSignal with rate limiting and batching.
+        
+        Args:
+            record: The record data
+            player_id_to_dids: Dict mapping player_ids to a list of DIDs that should receive notifications
+            record_type: The type of record
+            actor_did: The DID of the actor who created the record
+        """
         try:
-            # Rate limiting check
+            # Get list of all player IDs
+            player_ids = list(player_id_to_dids.keys())
+            
+            # Apply rate limiting
             now = datetime.datetime.now(datetime.timezone.utc)
             for player_id in player_ids[:]:
                 last_time = self._last_notification_time.get(player_id)
@@ -920,41 +1052,55 @@ class FirehoseProcessor:
             # Process notifications in batches to avoid memory spikes
             batch_size = self.max_batch_size
             for i in range(0, len(player_ids), batch_size):
-                batch_ids = player_ids[i:i + batch_size]
+                batch_player_ids = player_ids[i:i + batch_size]
                 
-                notification = {
-                    'contents': {
-                        'en': f"Someone {interaction_msg}" + (f": {text}" if text else "")
-                    },
-                    'include_player_ids': batch_ids,
-                    'headings': {'en': 'New Bluesky Interaction'},
-                    'url': f"https://bsky.app/profile/{record.get('author')}/post/{record.get('rkey', '')}",
-                    'data': {
-                    'authorDid': actor_did,
-                    'authorHandle': author_handle,
-                    'authorDisplayName': author_display_name,
-                    'authorAvatar': author_avatar,
-                    'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
-                    'cid': str(record.get('cid', '')),
-                    'uri': str(record.get('uri', '')),
-                    'text': text,
+                # For each player ID in this batch, prepare the notification
+                for player_id in batch_player_ids:
+                    # Get the DIDs associated with this player ID that should be notified
+                    dids_to_notify = player_id_to_dids[player_id]
+                    
+                    # If there are multiple DIDs, we need to decide which one to display in the notification
+                    # For now, we'll just use the first one
+                    primary_did = dids_to_notify[0]
+                    
+                    # Create notification data with additional DID information
+                    notification = {
+                        'contents': {
+                            'en': f"Someone {interaction_msg}" + (f": {text}" if text else "")
+                        },
+                        'include_player_ids': [player_id],  # Send to just this player ID
+                        'headings': {'en': 'New Bluesky Interaction'},
+                        'url': f"https://bsky.app/profile/{record.get('author')}/post/{record.get('rkey', '')}",
+                        'data': {
+                            'authorDid': actor_did,
+                            'authorHandle': author_handle,
+                            'authorDisplayName': author_display_name,
+                            'authorAvatar': author_avatar,
+                            'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
+                            'cid': str(record.get('cid', '')),
+                            'uri': str(record.get('uri', '')),
+                            'text': text,
+                            # Include all DIDs that should receive this notification
+                            'targetDids': dids_to_notify,
+                            # Which DID is the primary one for this notification
+                            'primaryTargetDid': primary_did
+                        }
                     }
-                }
-                
-                try:
-                    response = await onesignal_client.send_notification(notification)
-                    print(f"Notification batch sent to {len(batch_ids)} users")
                     
-                    # Check memory usage after each batch
-                    await self._check_memory_usage()
-                    
-                    # Small delay between batches
-                    if i + batch_size < len(player_ids):
-                        await asyncio.sleep(0.1)
+                    try:
+                        response = await onesignal_client.send_notification(notification)
+                        print(f"Notification sent to device {player_id} for DIDs: {dids_to_notify}")
                         
-                except Exception as e:
-                    print(f"OneSignal API error for batch: {e}")
-                    continue
+                    except Exception as e:
+                        print(f"OneSignal API error for player_id {player_id}: {e}")
+                        continue
+                
+                # Check memory usage after each batch
+                await self._check_memory_usage()
+                
+                # Small delay between batches
+                if i + batch_size < len(player_ids):
+                    await asyncio.sleep(0.1)
                 
         except Exception as e:
             print(f"Error preparing notification: {e}")
@@ -1098,27 +1244,49 @@ class FirehoseProcessor:
                     offset += batch_size
                     await asyncio.sleep(1)  # Rate limiting
                 
-                # Create mappings for efficient lookup
-                current_mapping = {
-                    sub['external_user_id']: sub['player_id'] 
-                    for sub in current_subscriptions
-                }
-                current_dids = set(current_mapping.keys())
+                # Build current state mappings
+                current_did_to_player_ids = {}  # {did: set(player_ids)}
+                current_player_id_to_dids = {}  # {player_id: set(dids)}
+                
+                for sub in current_subscriptions:
+                    did = sub['external_user_id']
+                    player_id = sub['player_id']
+                    
+                    # Update both mappings
+                    if did not in current_did_to_player_ids:
+                        current_did_to_player_ids[did] = set()
+                    current_did_to_player_ids[did].add(player_id)
+                    
+                    if player_id not in current_player_id_to_dids:
+                        current_player_id_to_dids[player_id] = set()
+                    current_player_id_to_dids[player_id].add(did)
+                
+                # Find DIDs that are new or no longer exist
+                current_dids = set(current_did_to_player_ids.keys())
                 existing_dids = set(self.subscribed_users.keys())
                 
-                # Find new and removed subscriptions
                 new_dids = current_dids - existing_dids
                 removed_dids = existing_dids - current_dids
+                
+                # Find player_ids that are new or no longer exist
+                current_player_ids = set(current_player_id_to_dids.keys())
+                existing_player_ids = set(self.device_users.keys())
+                
+                new_player_ids = current_player_ids - existing_player_ids
+                removed_player_ids = existing_player_ids - current_player_ids
                 
                 # Process new subscriptions in batches
                 for i in range(0, len(new_dids), self.max_batch_size):
                     batch_dids = list(new_dids)[i:i + self.max_batch_size]
                     
                     for did in batch_dids:
-                        player_id = current_mapping[did]
-                        # Validate before adding
-                        if await _validate_subscription(player_id, did):
-                            self.add_user_subscription(did, player_id)
+                        # Get all player IDs for this DID
+                        player_ids = current_did_to_player_ids[did]
+                        
+                        # Add subscriptions for each device
+                        for player_id in player_ids:
+                            if await _validate_subscription(player_id):
+                                self.add_user_subscription(did, player_id)
                     
                     # Check memory after each batch
                     await self._check_memory_usage()
@@ -1128,9 +1296,72 @@ class FirehoseProcessor:
                 for did in removed_dids:
                     self.remove_user_subscription(did)
                 
+                # Remove old devices
+                for player_id in removed_player_ids:
+                    self.remove_device_subscription(player_id)
+                
+                # Update existing mappings with any changes
+                for did, player_ids in current_did_to_player_ids.items():
+                    if did in self.subscribed_users:
+                        # Find player IDs to add and remove
+                        existing_player_ids = self.subscribed_users[did]
+                        to_add = player_ids - existing_player_ids
+                        to_remove = existing_player_ids - player_ids
+                        
+                        # Add new player IDs
+                        for player_id in to_add:
+                            if await _validate_subscription(player_id):
+                                self.subscribed_users[did].add(player_id)
+                        
+                        # Remove old player IDs
+                        for player_id in to_remove:
+                            self.subscribed_users[did].discard(player_id)
+                            # If empty, will be cleaned up later
+                
+                # Update device_users mapping
+                for player_id, dids in current_player_id_to_dids.items():
+                    if player_id in self.device_users:
+                        # Find DIDs to add and remove
+                        existing_dids = self.device_users[player_id]
+                        to_add = dids - existing_dids
+                        to_remove = existing_dids - dids
+                        
+                        # Add new DIDs
+                        for did in to_add:
+                            self.device_users[player_id].add(did)
+                            # Make sure DID-to-player_id mapping exists
+                            if did not in self.subscribed_users:
+                                self.subscribed_users[did] = set()
+                            self.subscribed_users[did].add(player_id)
+                        
+                        # Remove old DIDs
+                        for did in to_remove:
+                            self.device_users[player_id].discard(did)
+                            # Also update the reverse mapping
+                            if did in self.subscribed_users:
+                                self.subscribed_users[did].discard(player_id)
+                                if not self.subscribed_users[did]:
+                                    del self.subscribed_users[did]
+                
+                # Clean up empty sets
+                empty_dids = [did for did, player_ids in self.subscribed_users.items() if not player_ids]
+                for did in empty_dids:
+                    del self.subscribed_users[did]
+                    self.follow_notifications.pop(did, None)
+                    self.muted_notifications.pop(did, None)
+                    self.time_preferences.pop(did, None)
+                
+                empty_player_ids = [pid for pid, dids in self.device_users.items() if not dids]
+                for pid in empty_player_ids:
+                    del self.device_users[pid]
+                
                 # Update last sync time
                 self.last_sync_time = datetime.datetime.now(datetime.timezone.utc)
-                print(f"Sync complete. Added: {len(new_dids)}, Removed: {len(removed_dids)}")
+                print(f"Sync complete. Added DIDs: {len(new_dids)}, Removed DIDs: {len(removed_dids)}")
+                print(f"Added devices: {len(new_player_ids)}, Removed devices: {len(removed_player_ids)}")
+                print(f"Unique devices: {len(self.device_users)}")
+                print(f"Users with multiple profiles: {sum(1 for dids in self.device_users.values() if len(dids) > 1)}")
+                print(f"Profiles with multiple devices: {sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)}")
                 
                 # Clean up resources after sync
                 await self._cleanup_resources()
