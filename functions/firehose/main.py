@@ -16,6 +16,7 @@ from atproto import (
 from dotenv import load_dotenv
 from onesignal_sdk.client import AsyncClient as OneSignalClient
 import platform
+from functions.firehose.metrics import metrics  # Import the metrics module from the correct path
 
 # Load environment variables from .env file
 load_dotenv()
@@ -264,6 +265,9 @@ class FirehoseProcessor:
         process = psutil.Process(os.getpid())
         memory_mb = process.memory_info().rss / 1024 / 1024
         
+        # Update memory metrics
+        metrics.update_memory_metrics(memory_mb, self.max_memory_mb)
+        
         # On Windows, we need to be more aggressive with memory management
         if self._is_windows:
             # Force garbage collection if memory usage is high
@@ -491,6 +495,16 @@ class FirehoseProcessor:
             print(f"Unique devices: {len(self.device_users)}")
             print(f"Users with multiple profiles: {sum(1 for dids in self.device_users.values() if len(dids) > 1)}")
             print(f"Profiles with multiple devices: {sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)}")
+            
+            # Update subscription metrics
+            multi_device_users = sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)
+            multi_user_devices = sum(1 for dids in self.device_users.values() if len(dids) > 1)
+            metrics.update_subscription_metrics(
+                total=len(self.subscribed_users),
+                active=valid_count,
+                multi_device_users=multi_device_users,
+                multi_user_devices=multi_user_devices
+            )
             
         except Exception as e:
             print(f"Error during initialization: {str(e)}")
@@ -743,6 +757,9 @@ class FirehoseProcessor:
             if not isinstance(commit, models.ComAtprotoSyncSubscribeRepos.Commit):
                 return
                 
+            # Record metric for message received
+            metrics.record_message_received()
+            
             try:
                 # Ensure we get bytes for CAR processing
                 blocks_data = commit.blocks
@@ -789,7 +806,11 @@ class FirehoseProcessor:
                                     print(f"Warning: No DID found in commit block")
                                     continue
                                     
-                                await self.handle_record(uri, record, actor_did)
+                                # Use a timer context for message processing
+                                with metrics.time_message_processing():
+                                    await self.handle_record(uri, record, actor_did)
+                                    # Record successful processing
+                                    metrics.record_message_processed()
                             
                         elif op.action == 'delete':
                             # Handle deletions if needed
@@ -801,10 +822,14 @@ class FirehoseProcessor:
                             
                     except Exception as e:
                         print(f"Error processing operation: {e}")
+                        # Record processing error
+                        metrics.record_processing_error()
                         continue
                         
             except Exception as e:
                 print(f"Error processing commit: {e}")
+                # Record processing error
+                metrics.record_processing_error()
 
         async def on_error_callback(error):
             print(f"Error in firehose subscription: {error}")
@@ -1076,11 +1101,15 @@ class FirehoseProcessor:
                     is_did = did.startswith('did:')
                     
                     if is_did:
+                        # Record API request
+                        metrics.record_api_request("get_profile")
+                        
                         # For DIDs, use getProfile directly
-                        raw_profile_response = await loop.run_in_executor(
-                            None,
-                            lambda: atproto_client.app.bsky.actor.get_profile({'actor': did})
-                        )
+                        with metrics.time_api_request("get_profile"):
+                            raw_profile_response = await loop.run_in_executor(
+                                None,
+                                lambda: atproto_client.app.bsky.actor.get_profile({'actor': did})
+                            )
                         
                         # Convert profile response to dictionary
                         profile_response = raw_profile_response.__dict__ if hasattr(raw_profile_response, '__dict__') else {}
@@ -1096,21 +1125,27 @@ class FirehoseProcessor:
                             await self._update_profile_cache(did, profile_info)
                             return profile_info
                     else:
+                        # Record API request
+                        metrics.record_api_request("resolve_handle")
+                        
                         # For handles, use resolveHandle first
-                        raw_response = await loop.run_in_executor(
-                            None, 
-                            lambda: atproto_client.com.atproto.identity.resolve_handle({'handle': did})
-                        )
+                        with metrics.time_api_request("resolve_handle"):
+                            raw_response = await loop.run_in_executor(
+                                None, 
+                                lambda: atproto_client.com.atproto.identity.resolve_handle({'handle': did})
+                            )
                         
                         # Convert response to dictionary
                         response = raw_response.__dict__ if hasattr(raw_response, '__dict__') else {}
                         
                         if response and 'did' in response:
                             # Now get the profile using the resolved DID
-                            raw_profile_response = await loop.run_in_executor(
-                                None,
-                                lambda: atproto_client.app.bsky.actor.get_profile({'actor': response['did']})
-                            )
+                            metrics.record_api_request("get_profile")
+                            with metrics.time_api_request("get_profile"):
+                                raw_profile_response = await loop.run_in_executor(
+                                    None,
+                                    lambda: atproto_client.app.bsky.actor.get_profile({'actor': response['did']})
+                                )
                             
                             # Convert profile response to dictionary
                             profile_response = raw_profile_response.__dict__ if hasattr(raw_profile_response, '__dict__') else {}
@@ -1130,6 +1165,9 @@ class FirehoseProcessor:
                     return default_profile
                     
                 except Exception as e:
+                    # Record API error
+                    metrics.record_api_error("profile_api")
+                    
                     if attempt < max_retries - 1:
                         # Exponential backoff
                         await asyncio.sleep(retry_delay)
@@ -1156,12 +1194,18 @@ class FirehoseProcessor:
             
             # Apply rate limiting
             now = datetime.datetime.now(datetime.timezone.utc)
+            rate_limited_count = 0
             for player_id in player_ids[:]:
                 last_time = self._last_notification_time.get(player_id)
                 if last_time and (now - last_time).total_seconds() < self._notification_cooldown:
                     player_ids.remove(player_id)
+                    rate_limited_count += 1
                     continue
                 self._last_notification_time[player_id] = now
+            
+            # Record rate-limited notifications
+            for _ in range(rate_limited_count):
+                metrics.record_rate_limited_notification()
             
             if not player_ids:
                 return
@@ -1191,56 +1235,74 @@ class FirehoseProcessor:
             
             # Process notifications in batches to avoid memory spikes
             batch_size = self.max_batch_size
-            for i in range(0, len(player_ids), batch_size):
-                batch_player_ids = player_ids[i:i + batch_size]
-                
-                # For each player ID in this batch, prepare the notification
-                for player_id in batch_player_ids:
-                    # Get the DIDs associated with this player ID that should be notified
-                    dids_to_notify = player_id_to_dids[player_id]
+            successful_notifications = 0
+            
+            # Time the entire notification preparation process
+            with metrics.time_notification_preparation():
+                for i in range(0, len(player_ids), batch_size):
+                    batch_player_ids = player_ids[i:i + batch_size]
                     
-                    # If there are multiple DIDs, we need to decide which one to display in the notification
-                    # For now, we'll just use the first one
-                    primary_did = dids_to_notify[0]
-                    
-                    # Create notification data with additional DID information
-                    notification = {
-                        'contents': {
-                            'en': f"Someone {interaction_msg}" + (f": {text}" if text else "")
-                        },
-                        'include_player_ids': [player_id],  # Send to just this player ID
-                        'headings': {'en': 'New Bluesky Interaction'},
-                        'url': f"https://bsky.app/profile/{actor_did}/post/{record_key}" if record_key else "https://bsky.app",
-                        'data': {
-                            'authorDid': actor_did,
-                            'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
-                            'cid': str(record.get('cid', '')),
-                            'uri': str(record.get('uri', '')),
-                            'text': text,
-                            # Include all DIDs that should receive this notification
-                            'targetDids': dids_to_notify,
-                            # Which DID is the primary one for this notification
-                            'primaryTargetDid': primary_did
-                        }
-                    }
-                    
-                    try:
-                        response = await onesignal_client.send_notification(notification)
-                        print(f"Notification sent to device {player_id} for DIDs: {dids_to_notify}")
+                    # For each player ID in this batch, prepare the notification
+                    for player_id in batch_player_ids:
+                        # Get the DIDs associated with this player ID that should be notified
+                        dids_to_notify = player_id_to_dids[player_id]
                         
-                    except Exception as e:
-                        print(f"OneSignal API error for player_id {player_id}: {e}")
-                        continue
-                
-                # Check memory usage after each batch
-                await self._check_memory_usage()
-                
-                # Small delay between batches
-                if i + batch_size < len(player_ids):
-                    await asyncio.sleep(0.1)
+                        # If there are multiple DIDs, we need to decide which one to display in the notification
+                        # For now, we'll just use the first one
+                        primary_did = dids_to_notify[0]
+                        
+                        # Create notification data with additional DID information
+                        notification = {
+                            'contents': {
+                                'en': f"Someone {interaction_msg}" + (f": {text}" if text else "")
+                            },
+                            'include_player_ids': [player_id],  # Send to just this player ID
+                            'headings': {'en': 'New Bluesky Interaction'},
+                            'url': f"https://bsky.app/profile/{actor_did}/post/{record_key}" if record_key else "https://bsky.app",
+                            'data': {
+                                'authorDid': actor_did,
+                                'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
+                                'cid': str(record.get('cid', '')),
+                                'uri': str(record.get('uri', '')),
+                                'text': text,
+                                # Include all DIDs that should receive this notification
+                                'targetDids': dids_to_notify,
+                                # Which DID is the primary one for this notification
+                                'primaryTargetDid': primary_did
+                            }
+                        }
+                        
+                        try:
+                            # Time the API request
+                            with metrics.time_api_request("onesignal_send_notification"):
+                                response = await onesignal_client.send_notification(notification)
+                            
+                            # Record successful notification
+                            metrics.record_notification_sent()
+                            successful_notifications += 1
+                            
+                            print(f"Notification sent to device {player_id} for DIDs: {dids_to_notify}")
+                            
+                        except Exception as e:
+                            print(f"OneSignal API error for player_id {player_id}: {e}")
+                            # Record notification error
+                            metrics.record_notification_error()
+                            continue
+                    
+                    # Check memory usage after each batch
+                    await self._check_memory_usage()
+                    
+                    # Small delay between batches
+                    if i + batch_size < len(player_ids):
+                        await asyncio.sleep(0.1)
+            
+            # Update queue metrics (approximation of work done vs pending)
+            metrics.update_queue_size(len(player_id_to_dids) - successful_notifications)
             
         except Exception as e:
             print(f"Error preparing notification: {e}")
+            # Record notification error
+            metrics.record_notification_error()
 
     async def _get_onesignal_subscriptions(self, limit: int = 50, offset: int = 0) -> Tuple[List[Dict], bool]:
         """
@@ -1500,6 +1562,16 @@ class FirehoseProcessor:
                 print(f"Users with multiple profiles: {sum(1 for dids in self.device_users.values() if len(dids) > 1)}")
                 print(f"Profiles with multiple devices: {sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)}")
                 
+                # Update subscription metrics
+                multi_device_users = sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)
+                multi_user_devices = sum(1 for dids in self.device_users.values() if len(dids) > 1)
+                metrics.update_subscription_metrics(
+                    total=len(self.subscribed_users),
+                    active=len(self.subscribed_users),  # All subscriptions are considered active after sync
+                    multi_device_users=multi_device_users,
+                    multi_user_devices=multi_user_devices
+                )
+                
                 # Clean up resources after sync
                 await self._cleanup_resources()
                 
@@ -1512,175 +1584,26 @@ class FirehoseProcessor:
 
 
 async def main():
-    """Main entry point for the firehose service optimized for desktop background operation."""
-    processor = None
+    """Main entry point for the Bluesky Firehose service."""
+    print("Starting Bluesky Firehose Notification Service...")
+    
+    # Create and initialize the processor
+    processor = FirehoseProcessor()
+    await processor.initialize()
     
     try:
-        # Configure event loop based on platform
-        import asyncio
-        
-        # Configure logging for background operation
-        import logging
-        import os
-        
-        # Create logs directory if it doesn't exist
-        log_dir = 'logs'
-        if not os.path.exists(log_dir):
-            os.makedirs(log_dir)
-            
-        # Use Windows-compatible log file path
-        log_file = os.path.join(log_dir, 'firehose.log')
-        
-        logging.basicConfig(
-            level=logging.INFO,
-            format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-            handlers=[
-                logging.FileHandler(log_file),
-                logging.StreamHandler()
-            ]
-        )
-        logger = logging.getLogger('firehose')
-        
-        # Set up platform-specific event loop
-        if platform.system() != "Windows":
-            # Try to use uvloop on non-Windows platforms
-            try:
-                import uvloop  # type: ignore # noqa
-                uvloop.install()
-                logger.info("Using uvloop for improved performance")
-            except ImportError:
-                logger.info("uvloop not available, using standard event loop")
-        else:
-            # On Windows, use the best available event loop
-            if hasattr(asyncio, 'WindowsSelectorEventLoopPolicy'):
-                asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-                logger.info("Using WindowsSelectorEventLoopPolicy")
-        
-        # Set up resource management based on platform
-        import psutil
-        
-        # Get available memory
-        memory = psutil.virtual_memory()
-        available_mb = memory.available / 1024 / 1024
-        
-        # Set memory limits
-        if platform.system() == "Darwin":  # macOS
-            # On macOS, we'll use soft limits through our own monitoring
-            memory_limit = min(int(available_mb * 0.75), 512)
-            logger.info(f"Using soft memory limit of {memory_limit:.1f}MB on macOS")
-        elif platform.system() != "Windows":
-            # On other Unix systems, use a soft memory limit
-            memory_limit = min(int(available_mb * 0.75), 512)
-            logger.info(f"Using soft memory limit of {memory_limit:.1f}MB on Unix")
-            
-            # Optionally try to set a hard limit if resource module is available
-            try:
-                # Only attempt this if we're fairly certain it will work
-                import resource
-                if 'linux' in platform.system().lower():
-                    # Use process RSS limit on Linux (more likely to be supported)
-                    mem_bytes = memory_limit * 1024 * 1024
-                    # Use getattr to avoid linter errors
-                    if hasattr(resource, 'setrlimit'):
-                        setrlimit_fn = getattr(resource, 'setrlimit')
-                        setrlimit_fn(2, (mem_bytes, mem_bytes))  # 2 is usually RLIMIT_DATA
-                        logger.info(f"Set Linux memory limit to {memory_limit:.1f}MB")
-            except Exception as e:
-                logger.warning(f"Could not set hard memory limit: {str(e)}")
-                # Continue with soft limits
-        else:
-            # On Windows, we'll use soft limits through our own monitoring
-            memory_limit = min(int(available_mb * 0.75), 512)
-            logger.info(f"Using soft memory limit of {memory_limit:.1f}MB")
-        
-        # Initialize the processor with Windows-optimized settings
-        processor = FirehoseProcessor()
-        
-        # Adjust some parameters for Windows
-        if platform.system() == "Windows":
-            # Reduce batch sizes and increase intervals slightly for Windows
-            processor.max_batch_size = 30  # Smaller batch size
-            processor.sync_interval = 360  # 6 minutes instead of 5
-            processor.cleanup_threshold_mb = 256  # Lower cleanup threshold
-            processor._max_pool_size = 1  # Single connection for Windows
-        
-        await processor.initialize()
-        
-        # Set up signal handling based on platform
-        import signal
-        loop = asyncio.get_running_loop()
-        
-        if platform.system() != "Windows":
-            # Unix-style signal handling
-            def signal_handler():
-                logger.info("Shutdown signal received")
-                if processor:
-                    loop.create_task(processor.shutdown())
-            
-            for sig in (signal.SIGTERM, signal.SIGINT):
-                loop.add_signal_handler(sig, signal_handler)
-        else:
-            # Windows-compatible signal handling
-            def win_signal_handler(signum, frame):
-                logger.info("Shutdown signal received")
-                if processor:
-                    asyncio.create_task(processor.shutdown())
-                    
-            signal.signal(signal.SIGINT, win_signal_handler)
-            signal.signal(signal.SIGTERM, win_signal_handler)
-        
-        # Start processing with automatic reconnection
-        retry_count = 0
-        max_retries = 3
-        retry_delay = 5
-        
-        while retry_count < max_retries:
-            try:
-                logger.info("Starting firehose processing")
-                await processor.start()
-            except Exception as e:
-                retry_count += 1
-                logger.error(f"Error in firehose processing (attempt {retry_count}/{max_retries}): {e}")
-                if retry_count < max_retries:
-                    logger.info(f"Retrying in {retry_delay} seconds...")
-                    await asyncio.sleep(retry_delay)
-                    retry_delay *= 2  # Exponential backoff
-                else:
-                    logger.error("Max retries reached, shutting down")
-                    break
-        
+        # Start processing the firehose
+        print("Starting firehose processing...")
+        await processor.start()
+    except KeyboardInterrupt:
+        print("Keyboard interrupt received. Shutting down...")
     except Exception as e:
-        logger.error(f"Fatal error in main: {e}")
-        raise
+        print(f"Error in main: {e}")
     finally:
-        if processor:
-            await processor.shutdown()
-        logger.info("Firehose processor shutdown complete")
+        # Ensure we always clean up
+        await processor.shutdown()
+        print("Firehose Notification Service stopped.")
 
 if __name__ == "__main__":
-    # Platform-specific event loop setup
     import asyncio
-    
-    # Set up logging (in case we crash before main() configures logging)
-    import logging
-    logging.basicConfig(level=logging.INFO)
-    logger = logging.getLogger('firehose-main')
-    
-    if platform.system() == "Windows":
-        # Use selector event loop on Windows
-        logger.info("Using Windows event loop configuration")
-        if hasattr(asyncio, 'WindowsSelectorEventLoopPolicy'):
-            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    else:
-        # Try to use uvloop on other platforms if available
-        logger.info("Attempting to use uvloop if available")
-        try:
-            import uvloop  # type: ignore # noqa
-            uvloop.install()
-            logger.info("Using uvloop for improved performance")
-        except ImportError:
-            logger.info("uvloop not available, using standard event loop")
-    
-    # Run the async main function
-    logger.info("Starting firehose processor...")
     asyncio.run(main())
