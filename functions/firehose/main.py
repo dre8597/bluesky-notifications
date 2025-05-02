@@ -16,7 +16,11 @@ from atproto import (
 from dotenv import load_dotenv
 from onesignal_sdk.client import AsyncClient as OneSignalClient
 import platform
-from functions.firehose.metrics import metrics  # Import the metrics module from the correct path
+from functions.firehose.metrics import metrics  
+
+# Global clients
+onesignal_client = None
+atproto_client = None
 
 # Load environment variables from .env file
 load_dotenv()
@@ -35,6 +39,7 @@ onesignal_client = OneSignalClient(
 atproto_client = AtprotoClient()
 # Note: For production, you might want to authenticate the client
 # atproto_client.login(os.environ.get('BSKY_USERNAME'), os.environ.get('BSKY_PASSWORD'))
+
 
 def _is_users_content(user_did, subject):
     """Check if the subject refers to the user's content."""
@@ -188,7 +193,9 @@ async def _validate_subscription(player_id: str, external_user_id: str = None) -
 class FirehoseProcessor:
     def __init__(self, service_url="wss://bsky.social/xrpc"):
         """Initialize the FirehoseProcessor with configurable endpoint."""
-        self.client = AsyncFirehoseSubscribeReposClient()
+        self.service_url = service_url # Store the service URL (for logging)
+        # Constructor expects Params object or dict, not URL string. Defaults likely correct.
+        self.client = AsyncFirehoseSubscribeReposClient() 
         # Modified: Dictionary to store user subscriptions: {did: set(onesignal_player_ids)}
         # This allows multiple devices to receive notifications for the same DID
         self.subscribed_users = {}
@@ -419,92 +426,48 @@ class FirehoseProcessor:
             subscriptions = []
             batch_size = 20
             offset = 0
+            valid_count = 0
             
             while True:
-                batch = await self._get_onesignal_subscriptions(limit=batch_size, offset=offset)
-                if not batch[0]:
-                    break
+                batch, has_more = await self._get_onesignal_subscriptions(limit=batch_size, offset=offset)
+                
+                if not batch:
+                    if not has_more:
+                        break
+                    else:
+                        print("Warning: Empty batch but has_more is true. Breaking loop.")
+                        break
+                        
+                for sub in batch:
+                    player_id = sub.get('id')
+                    did = sub.get('external_user_id')
+                    timezone = sub.get('timezone', 'UTC') # Assume UTC if missing
                     
-                subscriptions.extend(batch[0])
-                if not batch[1]:  # No more pages
+                    if did and player_id:
+                        self.add_user_subscription(did, player_id, timezone)
+                        valid_count += 1
+                    else:
+                        pass # Silently skip invalid data now
+
+
+                if not has_more:
                     break
                     
                 offset += batch_size
-                await asyncio.sleep(1)  # Rate limiting
-                
-            print(f"\nFound {len(subscriptions)} OneSignal subscriptions")
-            
-            valid_count = 0
-            skipped_count = 0
-            
-            # Process subscriptions in batches
-            for i in range(0, len(subscriptions), self.max_batch_size):
-                batch = subscriptions[i:i + self.max_batch_size]
-                
-                for sub in batch:
-                    try:
-                        did = sub['external_user_id']
-                        player_id = sub['player_id']
-                        
-                        if not await _validate_subscription(player_id):
-                            skipped_count += 1
-                            continue
-                        
-                        # Add to subscribed_users mapping (many-to-many)
-                        if did not in self.subscribed_users:
-                            self.subscribed_users[did] = set()
-                        self.subscribed_users[did].add(player_id)
-                        
-                        # Add to device_users mapping (many-to-many relationship)
-                        if player_id not in self.device_users:
-                            self.device_users[player_id] = set()
-                        self.device_users[player_id].add(did)
-                        
-                        if did not in self.follow_notifications:
-                            self.follow_notifications[did] = set()
-                        
-                        if did not in self.time_preferences:
-                            self.time_preferences[did] = {
-                                'start_hour': 0,
-                                'end_hour': 24,
-                                'timezone': 'UTC'
-                            }
-                            
-                        valid_count += 1
-                            
-                    except Exception as e:
-                        print(f"Error processing subscription: {str(e)}")
-                        skipped_count += 1
-                        continue
-                
-                # Check memory usage after each batch
-                current_memory = await self._check_memory_usage()
-                if current_memory > self.max_memory_mb:
-                    print(f"Warning: High memory usage ({current_memory:.1f}MB)")
-                    await self._cleanup_resources()
-                
-                await asyncio.sleep(0.1)  # Yield to event loop
-            
-            # Start periodic sync with optimized interval
-            await self._start_sync_task()
-            
-            final_memory = await self._check_memory_usage()
-            print(f"\nFinal memory usage: {final_memory:.1f}MB")
-            print(f"Valid subscriptions: {valid_count}")
-            print(f"Skipped subscriptions: {skipped_count}")
-            print(f"Unique devices: {len(self.device_users)}")
-            print(f"Users with multiple profiles: {sum(1 for dids in self.device_users.values() if len(dids) > 1)}")
-            print(f"Profiles with multiple devices: {sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)}")
+                await asyncio.sleep(1) # Add a small delay between batches
+
+            print(f"\nFinished fetching subscriptions. Total valid: {valid_count}")
             
             # Update subscription metrics
             multi_device_users = sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)
             multi_user_devices = sum(1 for dids in self.device_users.values() if len(dids) > 1)
             metrics.update_subscription_metrics(
                 total=len(self.subscribed_users),
-                active=valid_count,
+                active=valid_count, 
                 multi_device_users=multi_device_users,
                 multi_user_devices=multi_user_devices
             )
+            print("=== FirehoseProcessor Initialization Complete ===")
             
         except Exception as e:
             print(f"Error during initialization: {str(e)}")
@@ -600,7 +563,7 @@ class FirehoseProcessor:
             self.muted_notifications.pop(user_did, None)
             self.time_preferences.pop(user_did, None)
             print(f"Removed subscription for user {user_did} from {len(player_ids)} device(s)")
-    
+
     def remove_device_subscription(self, player_id):
         """Remove a device subscription and update all associated DIDs."""
         if player_id in self.device_users:
@@ -832,16 +795,23 @@ class FirehoseProcessor:
                 metrics.record_processing_error()
 
         async def on_error_callback(error):
-            print(f"Error in firehose subscription: {error}")
+            print(f"Error in firehose subscription: {error}") # Keep standard error message
             # Implement reconnection logic here if needed
             await asyncio.sleep(1)
 
         while True:
             try:
+                # Use self.service_url which was stored during init
+                print(f"Attempting to connect to firehose: {self.service_url}")
                 await self.client.start(on_message_callback, on_error_callback)
+                print("Firehose client stopped.")
             except Exception as e:
                 print(f"Connection error: {e}")
                 await asyncio.sleep(5)  # Wait before retrying
+            else:
+                # If start() returns without exception (e.g., graceful shutdown), break the loop
+                print("Exiting firehose processing loop.")
+                break
 
     async def handle_record(self, uri: AtUri, record: dict, actor_did: AtUri):
         """Handle a record from the firehose with optimized processing."""
@@ -1291,13 +1261,10 @@ class FirehoseProcessor:
                     
                     # Check memory usage after each batch
                     await self._check_memory_usage()
-                    
-                    # Small delay between batches
-                    if i + batch_size < len(player_ids):
-                        await asyncio.sleep(0.1)
-            
-            # Update queue metrics (approximation of work done vs pending)
-            metrics.update_queue_size(len(player_id_to_dids) - successful_notifications)
+                    await asyncio.sleep(0.1)  # Yield to event loop
+                
+                # Update queue metrics (approximation of work done vs pending)
+                metrics.update_queue_size(len(player_id_to_dids) - successful_notifications)
             
         except Exception as e:
             print(f"Error preparing notification: {e}")
@@ -1585,7 +1552,37 @@ class FirehoseProcessor:
 
 async def main():
     """Main entry point for the Bluesky Firehose service."""
+    global onesignal_client, atproto_client 
+
     print("Starting Bluesky Firehose Notification Service...")
+    
+    try:
+        from dotenv import load_dotenv
+        load_dotenv()
+
+        from onesignal_sdk.client import AsyncClient as OneSignalClient
+        rest_api_key = os.environ.get('ONESIGNAL_REST_API_KEY')
+        if not rest_api_key:
+            raise ValueError("ONESIGNAL_REST_API_KEY env var required.")
+        onesignal_client = OneSignalClient(
+            app_id='7f7755f1-2215-4177-92ee-c1a97797518c',
+            rest_api_key=rest_api_key,
+        )
+
+        from atproto import Client as AtprotoClient
+        atproto_client = AtprotoClient()
+        
+    except Exception as e:
+        print(f"Error during delayed import/init: {e}")
+        return # Stop execution if imports/init fail
+    
+    # Start metrics server after initial print
+    try:
+        metrics.start_server()
+    except Exception as e:
+        print(f"Failed to start metrics server: {e}")
+        # Decide if you want to continue without metrics or exit
+        # return 
     
     # Create and initialize the processor
     processor = FirehoseProcessor()
@@ -1593,7 +1590,6 @@ async def main():
     
     try:
         # Start processing the firehose
-        print("Starting firehose processing...")
         await processor.start()
     except KeyboardInterrupt:
         print("Keyboard interrupt received. Shutting down...")
@@ -1605,5 +1601,7 @@ async def main():
         print("Firehose Notification Service stopped.")
 
 if __name__ == "__main__":
-    import asyncio
-    asyncio.run(main())
+    pass # No actions needed here anymore for module execution
+
+# Run the main async function
+asyncio.run(main())

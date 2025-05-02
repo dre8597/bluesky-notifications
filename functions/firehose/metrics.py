@@ -1,13 +1,11 @@
 import threading
 import time
-from flask import Flask
 from prometheus_client import start_http_server, Counter, Gauge, Histogram, Summary, generate_latest, CONTENT_TYPE_LATEST
 
 # Define metrics
 class FirehoseMetrics:
     def __init__(self, port=9091):
         self.port = port
-        self.app = Flask(__name__)
         
         # Memory metrics
         self.memory_usage = Gauge('firehose_memory_usage_mb', 'Current memory usage in MB')
@@ -42,22 +40,14 @@ class FirehoseMetrics:
         # Queue metrics
         self.queue_size = Gauge('firehose_queue_size', 'Number of items in processing queue')
         
-        # Setup metrics endpoint
-        @self.app.route('/metrics')
-        def metrics():
-            return generate_latest(), 200, {'Content-Type': CONTENT_TYPE_LATEST}
-        
-        # Start the HTTP server in a separate thread
-        self.server_thread = threading.Thread(target=self._run_server, daemon=True)
-        self.server_thread.start()
-        
-        # Also start the Prometheus metrics server
-        start_http_server(self.port + 1)  # Use port+1 for Prometheus client
-        
-    def _run_server(self):
-        """Run the Flask server in a separate thread."""
-        self.app.run(host='0.0.0.0', port=self.port)
-        
+    def start_server(self):
+        """Start the Prometheus HTTP server."""
+        try:
+            start_http_server(self.port + 1)  # Use port+1 (e.g., 9092) for Prometheus client
+            print(f"Prometheus metrics server started on port {self.port + 1}", flush=True)
+        except Exception as e:
+            print(f"Error starting Prometheus server on port {self.port + 1}: {e}", flush=True)
+
     def update_memory_metrics(self, current_mb, limit_mb):
         """Update memory usage metrics."""
         self.memory_usage.set(current_mb)
