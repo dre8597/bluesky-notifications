@@ -4,11 +4,17 @@
   "description": "Bluesky Notifications Dashboard",
   "main": "electron/main.js",
   "scripts": {
-    "start": "electron .",
-    "dev": "electron . --dev",
-    "build": "electron-builder",
+    "start": "node start-detect.js",
+    "dev": "node start-detect.js --dev",
+    "build": "node build-detect.js",
     "build:win": "electron-builder --win",
-    "build:mac": "electron-builder --mac",
+    "build:mac": "electron-builder --mac --x64",
+    "build:mac-arm": "electron-builder --mac --arm64",
+    "build:universal-mac": "electron-builder --mac --universal",
+    "test-build": "node test-build.js",
+    "fix-icons": "node fix-icons.js",
+    "check-env": "node check-environment.js",
+    "debug": "node debug-start.js",
     "postinstall": "electron-builder install-app-deps"
   },
   "author": "",
@@ -61,6 +67,10 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "start.py",
+        "to": "start.py"
       }
     ],
     "win": {
@@ -71,9 +81,16 @@
     },
     "mac": {
       "target": [
-        "dmg"
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
       ],
-      "icon": "electron/assets/icons/mac/icon.png"
+      "icon": "electron/assets/icons/mac/icon.png",
+      "category": "public.app-category.utilities"
     },
     "dmg": {
       "contents": [
