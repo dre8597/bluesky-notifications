@@ -439,7 +439,7 @@ class FirehoseProcessor:
                         break
                         
                 for sub in batch:
-                    player_id = sub.get('id')
+                    player_id = sub.get('player_id')
                     did = sub.get('external_user_id')
                     timezone = sub.get('timezone', 'UTC') # Assume UTC if missing
                     
@@ -716,54 +716,35 @@ class FirehoseProcessor:
         """Start processing the firehose."""
         
         async def on_message_callback(message):
-            print("TRACE: Entering on_message_callback") # Added Trace
             commit = parse_subscribe_repos_message(message)
-            print(f"TRACE: Parsed message type: {type(commit)}") # Added Trace
             
             if not isinstance(commit, models.ComAtprotoSyncSubscribeRepos.Commit):
-                print("TRACE: Not a commit message, returning.") # Added Trace
                 return
                 
             # Record metric for message received
             metrics.record_message_received()
-            print("TRACE: Recorded message_received metric.") # Added Trace
             
             try:
-                print("TRACE: Entering CAR processing block.") # Added Trace
                 # Ensure we get bytes for CAR processing
                 blocks_data = commit.blocks
                 if isinstance(blocks_data, str):
                     blocks_data = blocks_data.encode()
-                
-                print(f"TRACE: Attempting CAR.from_bytes for commit {commit.seq}") # Added specific trace
                 car = CAR.from_bytes(blocks_data)
-                print("TRACE: CAR file loaded.") # Added Trace
-                print(f"TRACE: Entering ops loop for commit {commit.seq} (op count: {len(commit.ops)})") # Added trace
                 for op_index, op in enumerate(commit.ops):
-                    print(f"TRACE: Processing op {op_index + 1}/{len(commit.ops)}, action: {op.action}") # Added Trace
                     try:
                         if op.action == 'create':
-                            print(f"TRACE: Handling 'create' action for path: {op.path}") # Added Trace
                             # Get the record from the CAR file
                             # Safely handle CID being None
                             if op.cid is None:
-                                print(f"TRACE: op.cid is None for path {op.path}, skipping.") # Added Trace
                                 continue
                                 
-                            print(f"TRACE: Getting record from CAR for cid: {op.cid}") # Added Trace
-                            record = car.blocks.get(op.cid)
-                            if not record:
-                                print(f"TRACE: Record not found in CAR for cid: {op.cid}, skipping.") # Added Trace
-                                continue
-                            print(f"TRACE: Got record: {record.get('$type', 'N/A')}") # Added Trace
-                                
+                            record = car.blocks.get(op.cid)                                
                             # Parse record
                             uri = None
                             record_type = record.get('$type')
                             if record_type == 'app.bsky.feed.post':
                                 # For posts, we construct the URI from the commit operation
                                 uri = AtUri.from_str(f'at://{commit.repo}/{op.path}') # Corrected URI construction
-                                print(f"TRACE: Post URI constructed: {uri}") # Added Trace
                             elif record_type in ['app.bsky.feed.like', 'app.bsky.feed.repost', 'app.bsky.graph.follow'] and 'subject' in record:
                                 # For other record types that have a subject field
                                 subject_data = record['subject']
@@ -772,10 +753,8 @@ class FirehoseProcessor:
                                 elif isinstance(subject_data, dict) and 'uri' in subject_data:
                                     uri = AtUri.from_str(subject_data['uri']) # URI within a dict
                                 # Handle potential list subjects if necessary, though less common now
-                                print(f"TRACE: {record_type} subject URI constructed: {uri}") # Added Trace
                             
                             if uri:
-                                print(f"TRACE: Getting commit block for commit cid: {commit.commit}") # Added Trace
                                 commit_block = car.blocks.get(commit.commit)
                                 if commit_block is None:
                                     print(f"Warning: Could not find commit block for {commit.commit}")
@@ -786,25 +765,18 @@ class FirehoseProcessor:
                                 if not actor_did:
                                     print(f"Warning: No DID found in commit block")
                                     continue
-                                print(f"TRACE: Actor DID found: {actor_did}") # Added Trace
                                     
                                 # Use a timer context for message processing
                                 with metrics.time_message_processing():
-                                    print(f"TRACE: Calling handle_record for URI: {uri}") # Added Trace
                                     await self.handle_record(uri, record, actor_did)
-                                    print(f"TRACE: Returned from handle_record for URI: {uri}") # Added Trace
                                     # Record successful processing
                                     metrics.record_message_processed()
-                            else:
-                                print(f"TRACE: No URI determined for record type {record_type}, path {op.path}") # Added Trace
                             
                         elif op.action == 'delete':
-                            print(f"TRACE: Handling 'delete' action for path: {op.path}") # Added Trace
                             # Handle deletions if needed
                             pass
                             
                         elif op.action == 'update':
-                            print(f"TRACE: Handling 'update' action for path: {op.path}") # Added Trace
                             # Handle updates if needed
                             pass
                             
@@ -813,13 +785,11 @@ class FirehoseProcessor:
                         # Record processing error
                         metrics.record_processing_error()
                         continue
-                print("TRACE: Finished processing all ops in commit.") # Added Trace
                         
             except Exception as e:
                 print(f"Error processing commit: {e}")
                 # Record processing error
                 metrics.record_processing_error()
-            print("TRACE: Exiting on_message_callback") # Added Trace
 
         async def on_error_callback(error):
             print(f"Error in firehose subscription: {error}") # Keep standard error message
@@ -831,10 +801,8 @@ class FirehoseProcessor:
             try:
                 # Use self.service_url which was stored during init
                 print(f"Attempting to connect to firehose: {self.service_url} (Timeout: 30s)")
-                print("TRACE: Entering self.client.start()")
                 # Use original callbacks now
                 await self.client.start(on_message_callback, on_error_callback)
-                print("TRACE: Exited self.client.start()")
                 print("Firehose connection closed normally.")
                 break  # Exit loop if start returns normally
             except Exception as e:
@@ -1336,6 +1304,10 @@ class FirehoseProcessor:
             invalid_count = 0
             for player in players:
                 try:
+                    # Extract details for logging
+                    player_id = player.get('id')
+                    device_type = player.get('device_type')
+                    tags = player.get('tags', {})
                     # Skip invalid or unsubscribed devices
                     # if (player.get('invalid_identifier', False) or
                     #     not player.get('notification_types') or
@@ -1343,15 +1315,24 @@ class FirehoseProcessor:
                     #     invalid_count += 1
                     #     continue
 
-                    # Skip non-mobile devices (0=iOS, 1=Android)
-                    device_type = player.get('device_type')
+                    # device_type 0=iOS, 1=Android (Source: OneSignal API docs)
                     if device_type not in [0, 1]:
+                        invalid_count += 1
                         continue
 
-                    external_id = player.get('tags').get('did')
-                    if not external_id or not external_id.startswith('did:'):
+                    # Check for 'did' tag presence using the 'tags' variable defined earlier
+                    if 'did' not in tags:
+                        invalid_count += 1 # Using existing invalid_count
                         continue
+                    else:
+                        # Define external_id only if the 'did' tag exists and check format
+                        external_id = tags.get('did')
+                        if not external_id or not external_id.startswith('did:'):
+                             # print(f"DEBUG: Skipping player_id={player_id}: Invalid 'did' format ('{external_id}').") # Removed TEMP_DEBUG
+                             invalid_count += 1
+                             continue
 
+                    # print(f"TEMP_DEBUG: Appending valid subscription: player_id={player_id}, external_id={external_id}") # Removed TEMP_DEBUG
                     valid_subscriptions.append({
                         'player_id': player['id'],
                         'external_user_id': external_id,
@@ -1359,7 +1340,9 @@ class FirehoseProcessor:
                         'last_active': player.get('last_active')
                     })
                 except Exception as e:
-                    print(f"Error processing subscription entry: {str(e)}")
+                    # Log specific error details
+                    # print(f"TEMP_DEBUG: Error processing player_id={player.get('id', 'UNKNOWN')}: {type(e).__name__} - {e}") # Removed TEMP_DEBUG
+                    # Keep the continue statement
                     continue
 
             if invalid_count > 0:
@@ -1368,8 +1351,9 @@ class FirehoseProcessor:
             return valid_subscriptions, has_more
 
         except Exception as e:
-            print(f"Error fetching OneSignal subscriptions: {str(e)}")
-            return [], False
+            # print(f"TEMP_DEBUG: Error fetching from OneSignal API: {type(e).__name__} - {e}") # Removed TEMP_DEBUG
+            print(f"Error fetching from OneSignal API: {type(e).__name__} - {e}") # Keep standard error log
+            return [], False # Return empty list and no more pages on API error
 
     async def _fetch_all_subscriptions(self) -> List[Dict]:
         """
