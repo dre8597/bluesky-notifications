@@ -2,21 +2,38 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, Tray, shell } = require('elec
 const path = require('path');
 const fs = require('fs');
 const { spawn, exec } = require('child_process');
+const { execSync } = require('child_process');
 
 // Add a safer way to check development mode
 let isDev = false;
 try {
   // First try to require electron-is-dev
   isDev = require('electron-is-dev');
+  console.log('Using electron-is-dev for development detection:', isDev);
 } catch (err) {
   console.warn('electron-is-dev not found, falling back to checking process.env.NODE_ENV');
-  // If electron-is-dev is not available, check NODE_ENV
-  isDev = process.env.NODE_ENV === 'development';
-  // If NODE_ENV is not set, check the command line arguments
-  if (typeof isDev !== 'boolean') {
-    isDev = process.argv.includes('--dev');
+  
+  // Check for the --dev argument in process.argv
+  const hasDevFlag = process.argv.some(arg => arg === '--dev');
+  if (hasDevFlag) {
+    console.log('--dev flag detected in process.argv');
+    isDev = true;
+  } else {
+    // Check NODE_ENV
+    isDev = process.env.NODE_ENV === 'development';
+    console.log(`Checking NODE_ENV: ${process.env.NODE_ENV}, isDev: ${isDev}`);
+    
+    // Additional check for electron path
+    if (!isDev) {
+      const execPath = process.execPath.toLowerCase();
+      const isElectronDev = execPath.includes('electron') && !execPath.includes('.app');
+      console.log(`Checking execPath: ${execPath}, isElectronDev: ${isElectronDev}`);
+      isDev = isElectronDev;
+    }
   }
 }
+
+console.log(`Final development mode determination: ${isDev}`);
 
 const { PythonShell } = require('python-shell');
 
@@ -26,221 +43,333 @@ let tray;
 let pythonProcess;
 let dockerProcess;
 let isShuttingDown = false;
+let detectedDockerPath = null; // Store the detected Docker path
+let projectRoot = null; // Will be set when app is ready
 
 // Dashboard URLs
 const GRAFANA_URL = 'http://localhost:3000';
 const STATUS_PAGE_PATH = path.join(__dirname, 'status.html');
 
-// Paths
-const appPath = app.getAppPath();
-const userDataPath = app.getPath('userData');
+// Get the actual project root directory
+function getProjectRoot() {
+  // Get the base app path
+  const appPath = app.getAppPath();
+  console.log('Initial app path:', appPath);
+  
+  if (isDev) {
+    // In development mode, use the project root directly
+    console.log('Development mode - Using project root:', appPath);
+    return appPath;
+  }
+  
+  // In production, determine the correct resources path based on platform
+  let resourcesPath;
+  if (process.platform === 'darwin') {
+    // On macOS, handle production paths
+    console.log('Production mode - Checking paths');
+    
+    // Check if we're in the app bundle
+    if (appPath.includes('.app/Contents/Resources')) {
+      // Already in Resources directory
+      resourcesPath = appPath;
+    } else {
+      // If not in a bundle, use the app path + resources subdirectory
+      resourcesPath = path.join(appPath, 'resources');
+      
+      // As a fallback, if that doesn't exist, try the app bundle path
+      if (!fs.existsSync(resourcesPath)) {
+        resourcesPath = path.join(app.getPath('exe'), '..', '..', 'Resources');
+      }
+    }
+  } else {
+    // For other platforms
+    if (process.resourcesPath) {
+      resourcesPath = process.resourcesPath;
+    } else {
+      // Fallback to resources subdirectory
+      resourcesPath = path.join(appPath, 'resources');
+    }
+  }
+  
+  console.log('Final resources path:', resourcesPath);
+  return resourcesPath;
+}
 
 // Set up the environment for Python execution
 function setupPythonEnvironment() {
-  // Determine if we're in development or production
-  const resourcePath = isDev ? appPath : process.resourcesPath;
-
-  // Define possible Python paths (in order of preference)
-  let pythonPaths = [
-    // Virtual environment in app directory (development)
-    path.join(appPath, '.venv', 'Scripts', 'python.exe'),
-    // Virtual environment in resources (production)
-    path.join(resourcePath, '.venv', 'Scripts', 'python.exe'),
-    // System Python paths
-    'python.exe',
-    'python3.exe',
-    // Add more potential paths as needed
-  ];
-
-  // Check if any of these paths exist
-  let pythonPath = null;
-  for (const potentialPath of pythonPaths) {
-    // Skip validation for system paths (without directory parts)
-    if (!path.dirname(potentialPath) || potentialPath === 'python.exe' || potentialPath === 'python3.exe') {
-      pythonPath = potentialPath;
-      console.log('Using system Python:', pythonPath);
-      break;
-    }
-    
-    if (fs.existsSync(potentialPath)) {
-      pythonPath = potentialPath;
-      console.log('Found Python at:', pythonPath);
-      break;
+  if (!projectRoot) {
+    projectRoot = getProjectRoot();
+  }
+  
+  // Check for a .python-path file first
+  const pythonPathFile = path.join(projectRoot, '.python-path');
+  let pythonExecutable = 'python3'; // Default fallback
+  console.log(`Initial Python executable value: ${pythonExecutable}`);
+  console.log(`Project root: ${projectRoot}`);
+  console.log(`Python path file: ${pythonPathFile}`);
+  
+  if (fs.existsSync(pythonPathFile)) {
+    // Use the python path stored in the file
+    pythonExecutable = fs.readFileSync(pythonPathFile, 'utf8').trim();
+    console.log(`Using Python from .python-path file: ${pythonExecutable}`);
+  } else {
+    // Determine if we're in development or production
+    if (isDev) {
+      // In development, try to use the system Python
+      if (process.platform === 'darwin') {
+        // On Mac, always try python3 first
+        try {
+          // Check if python3 exists using execSync
+          execSync('which python3', { stdio: 'pipe' });
+          pythonExecutable = 'python3';
+          console.log('Found python3 on macOS, using it as default');
+        } catch (error) {
+          console.log('python3 not found on macOS, falling back to python3');
+          pythonExecutable = 'python3';
+        }
+      } else {
+        pythonExecutable = process.platform === 'win32' ? 'python.exe' : 'python3';
+      }
+    } else {
+      // In production, use the bundled Python (if available) or system Python
+      const pythonBundlePath = path.join(process.resourcesPath, 'python3', 'python3');
+      if (fs.existsSync(pythonBundlePath)) {
+        pythonExecutable = pythonBundlePath;
+      } else {
+        // Fall back to system Python, but try python3 first on macOS
+        if (process.platform === 'darwin') {
+          try {
+            execSync('which python3', { stdio: 'pipe' });
+            pythonExecutable = 'python3';
+          } catch (error) {
+            pythonExecutable = 'python3';
+          }
+        } else {
+          pythonExecutable = process.platform === 'win32' ? 'python.exe' : 'python3';
+        }
+      }
     }
   }
-
-  if (!pythonPath) {
-    console.warn('No Python installation found, falling back to system Python');
-    pythonPath = 'python';
-  }
-
+  
+  console.log(`Using Python: ${pythonExecutable}`);
+  
   // Get the app path where start.py is located
-  const startScriptPath = path.join(appPath, 'start.py');
+  let startScriptPath;
+  
+  if (isDev) {
+    // In development mode, look for start.py in the resources subdirectory
+    startScriptPath = path.join(app.getAppPath(), 'resources', 'start.py');
+    console.log(`Looking for start.py in development mode at: ${startScriptPath}`);
+  } else {
+    // In production mode, look directly in the resources path
+    startScriptPath = path.join(projectRoot, 'start.py');
+    console.log(`Looking for start.py in production mode at: ${startScriptPath}`);
+  }
+  
+  // If not found, try some fallback locations
+  if (!fs.existsSync(startScriptPath)) {
+    console.warn(`Start script not found at primary location: ${startScriptPath}, trying fallbacks...`);
+    
+    const fallbackPaths = [
+      path.join(app.getAppPath(), 'start.py'),                    // Project root
+      path.join(projectRoot, 'start.py'),                         // Resource root
+      path.join(process.resourcesPath, 'start.py'),              // Electron resources
+      path.join(process.resourcesPath, 'app', 'start.py'),       // Electron packaged app
+      path.join(app.getAppPath(), '..', 'start.py')               // Parent dir
+    ];
+    
+    for (const tryPath of fallbackPaths) {
+      console.log(`Checking fallback path: ${tryPath}`);
+      if (fs.existsSync(tryPath)) {
+        console.log(`Found start.py at fallback location: ${tryPath}`);
+        startScriptPath = tryPath;
+        break;
+      }
+    }
+  }
+  
+  console.log(`Final Start script path: ${startScriptPath}`);
+  
+  if (!fs.existsSync(startScriptPath)) {
+    console.error(`Start script not found at: ${startScriptPath}`);
+    
+    // Log all possible locations we've checked
+    const possiblePaths = [
+      path.join(projectRoot, 'start.py'),
+      path.join(projectRoot, 'resources', 'start.py'),
+      path.join(app.getAppPath(), 'start.py'),
+      path.join(app.getAppPath(), 'resources', 'start.py')
+    ];
+    
+    console.error('Checked the following paths:');
+    possiblePaths.forEach(p => console.error(`- ${p} (exists: ${fs.existsSync(p)})`));
+    
+    dialog.showErrorBox('Python Error', `Could not find start.py at: ${startScriptPath}`);
+  }
   
   return {
-    pythonPath: pythonPath,
-    appPath: appPath,
+    pythonPath: pythonExecutable,
+    appPath: projectRoot,
     startScriptPath: startScriptPath
   };
 }
 
 // Check if Docker is installed
 async function checkDocker() {
-  return new Promise((resolve) => {
-    exec('docker --version', (error) => {
-      if (error) {
-        dialog.showMessageBox({
-          type: 'error',
-          title: 'Docker Not Found',
-          message: 'Docker is required but not installed.',
-          detail: 'Please install Docker Desktop from https://www.docker.com/products/docker-desktop',
-          buttons: ['Open Docker Website', 'Close'],
-          defaultId: 0,
-          noLink: true
-        }).then((result) => {
-          if (result.response === 0) {
-            shell.openExternal('https://www.docker.com/products/docker-desktop');
-          }
-        });
-        resolve(false);
-      } else {
-        resolve(true);
-      }
-    });
-  });
-}
-
-// Start Python backend and services
-async function startBackend() {
-  const env = setupPythonEnvironment();
+  console.log('Checking for Docker installation...');
   
-  // Check if Python and start.py exist
-  if (!fs.existsSync(env.startScriptPath)) {
-    console.error('Start script not found at:', env.startScriptPath);
-    dialog.showErrorBox(
-      'Python Error', 
-      `The start script was not found at: ${env.startScriptPath}\n\nPlease make sure the application is installed correctly.`
-    );
-    return;
-  }
-  
-  // Check if we can run Python
+  // First check Python
   try {
+    const env = setupPythonEnvironment();
+    
+    const pythonPathFile = path.join(projectRoot, '..', '.python-path');
+    let pythonToCheck = env.pythonPath;
+    console.log(`Python path from setupPythonEnvironment: ${pythonToCheck}`);
+    
+    // If we have a .python-path file, use that for checking
+    if (fs.existsSync(pythonPathFile)) {
+      const fileContent = fs.readFileSync(pythonPathFile, 'utf8').trim();
+      console.log(`Content of .python-path file: '${fileContent}'`);
+      if (fileContent) {
+        pythonToCheck = fileContent;
+        console.log(`Using Python from .python-path file for check: ${pythonToCheck}`);
+      } else {
+        console.log('Python path file exists but is empty or invalid, using default Python path');
+      }
+    }
+  
+    // Check Python
     const checkPython = await new Promise((resolve, reject) => {
-      const checkProcess = spawn(env.pythonPath, ['--version']);
+      console.log(`Checking Python with command: ${pythonToCheck} --version`);
+      const checkProcess = spawn(pythonToCheck, ['--version']);
       
       checkProcess.on('close', (code) => {
         if (code === 0) {
           resolve(true);
         } else {
-          reject(new Error(`Python check failed with exit code ${code}`));
+          reject(new Error(`Python check process exited with code ${code}`));
         }
       });
       
       checkProcess.on('error', (err) => {
         reject(err);
       });
-      
-      // Set a timeout in case the process hangs
-      setTimeout(() => {
-        reject(new Error('Python check timed out'));
-      }, 5000);
     });
     
-    console.log('Python check successful');
+    console.log('Python check passed');
   } catch (err) {
     console.error('Python check failed:', err);
-    dialog.showErrorBox(
-      'Python Error', 
-      `Could not run Python: ${err.message}\n\nPlease make sure Python is installed and in your PATH.`
-    );
-    return;
+    
+    // If Python check failed but we're in dev mode, we might be able to continue
+    if (isDev) {
+      console.warn('In development mode, continuing despite Python check failure');
+    } else {
+      dialog.showErrorBox(
+        'Python Error',
+        `Could not start Python. Please make sure Python 3.x is installed and available in your PATH.\n\nError: ${err.message}`
+      );
+      return { installed: false };
+    }
   }
   
-  // Check if Docker is installed
-  const dockerInstalled = await checkDocker();
-  if (!dockerInstalled) {
-    return;
-  }
+  // Then check Docker - outside of the Python try-catch
+  console.log('Checking for Docker...');
   
-  // Start Docker services
-  if (process.platform === 'win32') {
-    dockerProcess = spawn('cmd.exe', ['/c', 'docker-compose up -d'], {
-      cwd: env.appPath,
-      detached: false,
-      stdio: 'pipe'
-    });
+  // Common Docker paths on macOS, especially for M1/ARM
+  const macOSDockerPaths = [
+    'docker',                        // In PATH
+    '/usr/local/bin/docker',         // Intel Mac common path
+    '/opt/homebrew/bin/docker',      // M1/ARM Mac common Homebrew path
+    '/Applications/Docker.app/Contents/Resources/bin/docker' // Direct app path
+  ];
+  
+  // Try to find Docker in various paths on macOS
+  if (process.platform === 'darwin') {
+    console.log('Checking Docker on macOS');
+    
+    // Try each possible path
+    for (const dockerPath of macOSDockerPaths) {
+      try {
+        console.log(`Checking Docker at: ${dockerPath}`);
+        const result = execSync(`"${dockerPath}" --version`, { encoding: 'utf8' });
+        console.log(`Docker found: ${result.trim()}`);
+        
+        // Also check if Docker daemon is running
+        try {
+          execSync(`"${dockerPath}" info`, { encoding: 'utf8' });
+          console.log('Docker daemon is running');
+          detectedDockerPath = dockerPath;
+          return { installed: true, dockerPath };
+        } catch (daemonErr) {
+          console.error('Docker daemon not running:', daemonErr.message);
+          dialog.showMessageBox({
+            type: 'error',
+            title: 'Docker Not Running',
+            message: 'Docker is installed but not running.',
+            detail: 'Please start Docker Desktop and try again.',
+            buttons: ['OK'],
+            defaultId: 0,
+            noLink: true
+          });
+          return { installed: false };
+        }
+      } catch (err) {
+        console.log(`Docker not found at ${dockerPath}: ${err.message}`);
+        // Continue to the next path
+      }
+    }
+    
+    // If we get here, Docker wasn't found in any of the checked paths
+    console.error('Docker not found in any standard macOS locations');
   } else {
-    dockerProcess = spawn('docker-compose', ['up', '-d'], {
-      cwd: env.appPath,
-      detached: false,
-      stdio: 'pipe'
-    });
+    // For non-macOS platforms
+    try {
+      console.log('Checking for Docker (non-macOS)');
+      execSync('docker --version', { encoding: 'utf8' });
+      
+      // Check if Docker daemon is running
+      try {
+        execSync('docker info', { encoding: 'utf8' });
+        console.log('Docker daemon is running');
+        detectedDockerPath = 'docker';
+        return { installed: true, dockerPath: 'docker' };
+      } catch (daemonErr) {
+        console.error('Docker daemon not running:', daemonErr.message);
+        dialog.showMessageBox({
+          type: 'error',
+          title: 'Docker Not Running',
+          message: 'Docker is installed but not running.',
+          detail: 'Please start Docker and try again.',
+          buttons: ['OK'],
+          defaultId: 0,
+          noLink: true
+        });
+        return { installed: false };
+      }
+    } catch (err) {
+      console.error('Docker check failed:', err.message);
+    }
   }
   
-  dockerProcess.on('error', (err) => {
-    console.error('Failed to start Docker services:', err);
-    dialog.showErrorBox('Docker Error', 'Failed to start Docker services: ' + err.message);
+  // If we get here, Docker is not installed or not found
+  dialog.showMessageBox({
+    type: 'error',
+    title: 'Docker Not Found',
+    message: 'Docker is required but not installed or not found.',
+    detail: 'Please install Docker Desktop from https://www.docker.com/products/docker-desktop',
+    buttons: ['Open Docker Website', 'Close'],
+    defaultId: 0,
+    noLink: true
+  }).then((result) => {
+    if (result.response === 0) {
+      shell.openExternal('https://www.docker.com/products/docker-desktop');
+    }
   });
   
-  // Wait for Docker to start
-  await new Promise(resolve => setTimeout(resolve, 5000));
-  
-  // Start Python services
-  const pyOptions = {
-    mode: 'text',
-    pythonPath: env.pythonPath,
-    scriptPath: env.appPath,
-    args: ['--electron-mode']
-  };
-  
-  try {
-    console.log('Starting Python with options:', JSON.stringify(pyOptions));
-    pythonProcess = new PythonShell('start.py', pyOptions);
-    
-    pythonProcess.on('message', function (message) {
-      console.log('Python message:', message);
-      if (message.includes('Grafana dashboard is ready')) {
-        console.log('Dashboard is ready, loading it now...');
-        loadDashboard();
-      }
-    });
-    
-    // Also listen for stdout for more reliable communication
-    pythonProcess.on('stdout', function(message) {
-      console.log('Python stdout:', message);
-      if (message.includes('Grafana dashboard is ready')) {
-        console.log('Dashboard is ready, loading it now...');
-        loadDashboard();
-      }
-    });
-    
-    pythonProcess.on('error', function (err) {
-      console.error('Python Error:', err);
-      dialog.showErrorBox('Python Error', 'Failed to start Python services: ' + err.message);
-    });
-    
-    pythonProcess.on('close', function () {
-      console.log('Python process closed');
-      if (!isShuttingDown) {
-        dialog.showMessageBox({
-          type: 'warning',
-          title: 'Service Stopped',
-          message: 'The backend service has unexpectedly stopped.',
-          buttons: ['Restart', 'Close'],
-          defaultId: 0
-        }).then((result) => {
-          if (result.response === 0) {
-            startBackend();
-          }
-        });
-      }
-    });
-  } catch (err) {
-    console.error('Failed to start Python process:', err);
-    dialog.showErrorBox('Python Error', 'Failed to start Python process: ' + err.message);
-  }
+  return { installed: false };
 }
+
+// Start Python backend and services
 
 // Create the main application window
 function createWindow() {
@@ -457,19 +586,124 @@ async function stopServices() {
     
     // Stop Docker services
     console.log('Stopping Docker services...');
-    exec('docker-compose down', { cwd: app.getAppPath() }, (error) => {
+    
+    // Use the detected Docker path if available
+    let dockerCommand = 'docker-compose down';
+    
+    if (detectedDockerPath) {
+      console.log(`Using detected Docker path: ${detectedDockerPath}`);
+      dockerCommand = `"${detectedDockerPath}" compose down`;
+    } else if (process.platform === 'darwin') {
+      // If no Docker path is detected yet, check the common paths on macOS
+      const macOSDockerPaths = [
+        '/Applications/Docker.app/Contents/Resources/bin/docker',
+        '/usr/local/bin/docker',
+        '/opt/homebrew/bin/docker',
+        'docker'
+      ];
+      
+      for (const dockerPath of macOSDockerPaths) {
+        try {
+          console.log(`Checking Docker at: ${dockerPath}`);
+          const result = execSync(`"${dockerPath}" --version`, { encoding: 'utf8' });
+          console.log(`Docker found: ${result.trim()}`);
+          
+          // Also check if Docker daemon is running
+          try {
+            execSync(`"${dockerPath}" info`, { encoding: 'utf8' });
+            console.log('Docker daemon is running');
+            detectedDockerPath = dockerPath;
+            break;
+          } catch (daemonErr) {
+            console.error('Docker daemon not running:', daemonErr.message);
+            dialog.showMessageBox({
+              type: 'error',
+              title: 'Docker Not Running',
+              message: 'Docker is installed but not running.',
+              detail: 'Please start Docker Desktop and try again.',
+              buttons: ['OK'],
+              defaultId: 0,
+              noLink: true
+            });
+            return { installed: false };
+          }
+        } catch (err) {
+          console.log(`Docker not found at ${dockerPath}: ${err.message}`);
+          // Continue to the next path
+        }
+      }
+    }
+    
+    console.log(`Executing Docker stop command: ${dockerCommand}`);
+    exec(dockerCommand, { cwd: projectRoot }, (error) => {
       if (error) {
         console.error('Error stopping Docker services:', error);
+        
+        // If the first attempt failed, try the legacy docker-compose command
+        if (dockerCommand.includes('compose')) {
+          console.log('Trying legacy docker-compose command as fallback');
+          
+          let legacyCommand = 'docker-compose down';
+          if (detectedDockerPath && detectedDockerPath !== 'docker') {
+            // Try using docker-compose from the same directory as docker
+            const dockerDir = path.dirname(detectedDockerPath);
+            const dockerComposePath = path.join(dockerDir, 'docker-compose');
+            if (fs.existsSync(dockerComposePath)) {
+              legacyCommand = `"${dockerComposePath}" down`;
+            }
+          }
+          
+          console.log(`Executing legacy command: ${legacyCommand}`);
+          exec(legacyCommand, { cwd: projectRoot }, (error2) => {
+            if (error2) {
+              console.error('Error stopping Docker services with legacy command:', error2);
+            }
+            console.log('All services stopped (after legacy attempt)');
+            resolve();
+          });
+        } else {
+          resolve();
+        }
+      } else {
+        console.log('All services stopped');
+        resolve();
       }
-      
-      console.log('All services stopped');
-      resolve();
     });
   });
 }
 
 // App ready event
 app.whenReady().then(() => {
+  // Debug environment
+  console.log('=== ENVIRONMENT DEBUG ===');
+  console.log('Platform:', process.platform);
+  console.log('Current working directory:', process.cwd());
+  console.log('__dirname:', __dirname);
+  console.log('app.getAppPath():', app.getAppPath());
+  console.log('app.getPath(\'exe\'):', app.getPath('exe'));
+  console.log('app.getPath(\'userData\'):', app.getPath('userData'));
+  console.log('process.resourcesPath:', process.resourcesPath);
+  console.log('=== END ENVIRONMENT DEBUG ===');
+  
+  // Check for resources directory
+  const resourcesDir = path.join(app.getAppPath(), 'resources');
+  console.log(`Checking for resources directory at: ${resourcesDir}`);
+  if (fs.existsSync(resourcesDir)) {
+    console.log('Resources directory exists. Contents:');
+    try {
+      const files = fs.readdirSync(resourcesDir);
+      files.forEach(file => console.log(`- ${file}`));
+    } catch (err) {
+      console.error('Error reading resources directory:', err);
+    }
+  } else {
+    console.warn('Resources directory not found!');
+  }
+  
+  // Initialize paths
+  projectRoot = getProjectRoot();
+  console.log('Project root directory:', projectRoot);
+  
   createWindow();
   startBackend();
   
@@ -504,3 +738,186 @@ app.on('before-quit', async (event) => {
 });
 
 // IPC events for renderer process communication could be added here 
+
+// New function to start backend
+async function startBackend() {
+  const env = setupPythonEnvironment();
+  console.log(`Starting backend with Python at: ${env.pythonPath}`);
+  
+  // Check if Docker is installed
+  const dockerCheckResult = await checkDocker();
+  if (!dockerCheckResult.installed) {
+    return;
+  }
+  
+  // Function to determine the best docker compose command
+  const getBestDockerComposeCommand = async () => {
+    // Try 'docker compose' first
+    try {
+      console.log(`[getBestDockerComposeCommand] Trying: 'docker compose version'`);
+      execSync('docker compose version', { stdio: 'ignore' });
+      console.log('Using new docker compose syntax');
+      return { command: 'docker', args: ['compose', 'up', '-d'] };
+    } catch (err) {
+      console.warn(`Failed 'docker compose version': ${err.message}`); // Log failure reason
+      // If that fails, try 'docker-compose'
+      try {
+        console.log(`[getBestDockerComposeCommand] Trying: 'docker-compose --version'`);
+        execSync('docker-compose --version', { stdio: 'ignore' });
+        console.log('Using legacy docker-compose syntax');
+        return { command: 'docker-compose', args: ['up', '-d'] };
+      } catch (composeErr) {
+        console.warn(`Failed 'docker-compose --version': ${composeErr.message}`); // Log failure reason
+        // Construct a more informative error message including the PATH used
+        let pathUsed = process.env.PATH || 'Not Set'; // Report the default PATH
+        throw new Error(`Could not find a working Docker Compose command (docker compose or docker-compose) using system PATH: ${pathUsed}\n\nUnderlying error for 'docker-compose': ${composeErr.message}`); // Include underlying error
+      }
+    }
+  };
+
+  try {
+    // getBestDockerComposeCommand now contains internal logging and env setup for its checks
+    const { command, args } = await getBestDockerComposeCommand();
+
+    // Log the final command details before spawning
+    console.log(`[Docker Spawn] Spawning final command: '${command}'`);
+    console.log(`[Docker Spawn] With final args: ${JSON.stringify(args)}`);
+    console.log(`[Docker Spawn] In final CWD: '${process.resourcesPath}'`); // Changed to process.resourcesPath
+    console.log(`[Docker Spawn] Using default PATH: ${process.env.PATH}`); // Log default PATH
+
+    dockerProcess = spawn(command, args, {
+      cwd: process.resourcesPath, // Changed to process.resourcesPath
+      detached: false,
+      stdio: 'pipe',
+      env: process.env // Use the default environment directly
+    });
+
+    dockerProcess.stdout.on('data', (data) => {
+      console.log(`Docker stdout: ${data}`);
+    });
+
+    // Initialize the failure flag on the process object
+    dockerProcess.hasFailed = false;
+
+    dockerProcess.on('error', (err) => {
+      console.error('Error starting Docker services:', err);
+
+      // Provide more specific error message based on error code
+      let errorMessage = `Failed to start Docker services: ${err.message}`;
+      let detailMessage = 'Please make sure Docker is running.';
+      
+      if (err.code === 'ENOENT') {
+        errorMessage = 'Docker command not found';
+        detailMessage = `Could not find ${command} in the system PATH. Please make sure Docker Desktop is installed properly.`;
+      }
+      
+      // Make sure to set the flag here too
+      if (!dockerProcess.hasFailed) {
+        dockerProcess.hasFailed = true;
+        dialog.showErrorBox(
+          'Docker Error',
+          `${errorMessage}\n\n${detailMessage}`
+        );
+      }
+    });
+
+    // Add a timeout to detect if Docker starts successfully
+    const dockerStartTimeout = setTimeout(() => {
+      console.warn('Docker services startup taking longer than expected...');
+    }, 10000);
+    
+    // Clear the timeout when Docker process exits or has activity
+    dockerProcess.on('close', (code) => {
+      clearTimeout(dockerStartTimeout);
+      console.log(`Docker process exited with code ${code}`);
+      // Check exit code for failure
+      if (code !== 0 && !dockerProcess.hasFailed) { // If exited non-zero and we haven't shown an error yet
+        dockerProcess.hasFailed = true;
+        dialog.showErrorBox(
+          'Docker Compose Error',
+          `Docker Compose process exited unexpectedly with code ${code}. Please check the logs.`
+        );
+      }
+      // You might want to send an IPC message here to status.html indicating success/failure based on 'code' and 'dockerProcess.hasFailed'
+      // e.g., mainWindow.webContents.send('docker-status', { success: code === 0 && !dockerProcess.hasFailed });
+    });
+  } catch (err) { // Catches the detailed error from getBestDockerComposeCommand if both checks failed
+    console.error('Failed to determine or start Docker Compose command:', err);
+    dialog.showErrorBox(
+      'Docker Compose Error',
+      // Use the more detailed error message from the caught error
+      `Could not find or execute a Docker Compose command. Please ensure Docker Desktop is installed and running correctly.\n\n${err.message}`
+    );
+  }
+  
+  // Wait for Docker to start
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  
+  // Start Python services
+  const pyOptions = {
+    mode: 'text',
+    pythonPath: env.pythonPath,
+    scriptPath: path.dirname(env.startScriptPath),
+    args: ['--electron-mode']
+  };
+  
+  try {
+    console.log('Starting Python with options:', JSON.stringify(pyOptions));
+    pythonProcess = new PythonShell(path.basename(env.startScriptPath), pyOptions);
+    
+    pythonProcess.on('message', function (message) {
+      console.log('Python message:', message);
+      
+      // Check if message is intended for Electron
+      if (typeof message === 'string' && message.startsWith('TO_ELECTRON:')) {
+        const electronMessage = message.substring('TO_ELECTRON:'.length);
+        console.log('Message for Electron:', electronMessage);
+        
+        // Handle specific messages
+        if (electronMessage === 'PYTHON_STARTED') {
+          console.log('Python process has started successfully');
+        } else if (electronMessage.startsWith('ERROR:')) {
+          dialog.showErrorBox('Python Error', electronMessage.substring('ERROR:'.length));
+        } else if (electronMessage === 'SERVICES_READY') {
+          loadDashboard();
+        }
+      }
+      
+      mainWindow.webContents.send('python-message', message);
+    });
+    
+    // Also listen for stdout for more reliable communication
+    pythonProcess.on('stdout', function(message) {
+      console.log('Python stdout:', message);
+      if (message.includes('Grafana dashboard is ready')) {
+        console.log('Dashboard is ready, loading it now...');
+        loadDashboard();
+      }
+    });
+    
+    pythonProcess.on('error', function (err) {
+      console.error('Python Error:', err);
+      dialog.showErrorBox('Python Error', 'Failed to start Python services: ' + err.message);
+    });
+    
+    pythonProcess.on('close', function () {
+      console.log('Python process closed');
+      if (!isShuttingDown) {
+        dialog.showMessageBox({
+          type: 'warning',
+          title: 'Service Stopped',
+          message: 'The backend service has unexpectedly stopped.',
+          buttons: ['Restart', 'Close'],
+          defaultId: 0
+        }).then((result) => {
+          if (result.response === 0) {
+            startBackend();
+          }
+        });
+      }
+    });
+  } catch (err) {
+    console.error('Failed to start Python process:', err);
+    dialog.showErrorBox('Python Error', 'Failed to start Python process: ' + err.message);
+  }
+} 

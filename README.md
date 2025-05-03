@@ -15,7 +15,7 @@ This project provides real-time push notifications for Bluesky social network in
   - API performance metrics
   - Error tracking
 - **Automated setup** with a single command
-- **Desktop application** for Windows and macOS
+- **Desktop application** for Windows and macOS (with M1/M2 Apple Silicon support)
 
 ## Quick Start
 
@@ -26,58 +26,68 @@ python start.py
 ```
 
 This script will:
+
 1. Check and install required dependencies
 2. Verify Docker installation
-3. Create necessary configuration files
-4. Start Prometheus and Grafana in Docker containers
-5. Start the Bluesky Firehose service
-6. Open the Grafana dashboard in your web browser
 
 ## Desktop Application
 
-For a more integrated experience, you can build and use the desktop application version.
+### Running the App
 
-### Building the Desktop App
+The application now intelligently detects your platform and architecture:
 
-#### Prerequisites
-- Node.js 16 or higher
-- npm 7 or higher
-- Python 3.8 or higher
-- Docker Desktop
+```bash
+# Start the app (auto-detects platform/architecture)
+npm run start
 
-#### Build Process
+# Force development mode
+npm run dev
+```
 
-1. **For Windows**:
-   ```
-   build-desktop.bat
-   ```
+### Building the Desktop Application
 
-2. **For macOS/Linux**:
-   ```
-   ./build-desktop.sh
-   ```
+To build the desktop application for your platform:
 
-The build process will:
-1. Check for required dependencies
-2. Install Node.js and Python packages
-3. Create application icons if needed
-4. Package the application for your platform
-5. Create executable installers in the `dist` folder
+```bash
+# Auto-detects platform and architecture (recommended)
+npm run build
 
-#### Installation
+# Build specifically for Windows
+npm run build:win
 
-After building, you'll find the installer in the `dist` folder:
-- Windows: `dist/Bluesky Notifications Dashboard Setup.exe`
-- macOS: `dist/Bluesky Notifications Dashboard.dmg`
+# Build specifically for macOS (Intel)
+npm run build:mac
 
-#### Features of the Desktop App
+# Build specifically for macOS (Apple Silicon M1/M2)
+npm run build:mac-arm
 
-- Single-click startup of all services
-- System tray integration for quick access
-- Automatic service management
-- Graceful shutdown of all components
-- Native desktop notifications
-- No command-line interaction required
+# Build universal macOS app (both Intel and ARM)
+npm run build:universal-mac
+```
+
+### Helper Scripts
+
+The project includes several helper scripts:
+
+```bash
+# Check your environment before building
+npm run check-env
+
+# Fix application icons if having build issues
+npm run fix-icons
+
+# Debug startup issues
+npm run debug
+```
+
+### Troubleshooting
+
+If you're having issues starting or building the application:
+
+1. Run the diagnostic tool: `npm run debug` - This will check Python, Docker, and build artifacts
+2. Check the console for error messages
+3. On macOS, if seeing Python permission errors, run: `chmod +x $(which python3)`
+4. Make sure Docker Desktop is installed and running
 
 ## Manual Setup
 
@@ -92,28 +102,32 @@ If you prefer to set up components manually:
 ### Installation Steps
 
 1. **Install Python dependencies**:
+
    ```bash
    pip install -r requirements.txt
    ```
 
 2. **Set up environment variables**:
    Create a `.env` file with the following variables:
+
    ```
    ONESIGNAL_REST_API_KEY=your_onesignal_api_key
    ```
 
 3. **Start Prometheus and Grafana**:
+
    ```bash
    docker-compose up -d
    ```
 
 4. **Start the Firehose service**:
+
    ```bash
    python -m functions.firehose.main
    ```
 
 5. **Access the Dashboard**:
-   Open http://localhost:3000 in your browser.
+   Open <http://localhost:3000> in your browser.
    - Username: admin
    - Password: admin
 
@@ -135,13 +149,14 @@ The Grafana dashboard provides visualizations for:
 ### Modifying Prometheus Configuration
 
 Edit `prometheus/prometheus.yml` to change:
+
 - Scrape intervals
 - Target endpoints
 - Alert rules
 
 ### Customizing Grafana Dashboard
 
-1. Log in to Grafana at http://localhost:3000
+1. Log in to Grafana at <http://localhost:3000>
 2. Navigate to the dashboard
 3. Click the gear icon to enter edit mode
 4. Add or modify panels as needed
@@ -150,6 +165,7 @@ Edit `prometheus/prometheus.yml` to change:
 ### Adjusting Metrics Collection
 
 The metrics collection is defined in `functions/firehose/metrics.py`. You can modify:
+
 - Metric types
 - Collection intervals
 - Custom dimensions
@@ -159,6 +175,7 @@ The metrics collection is defined in `functions/firehose/metrics.py`. You can mo
 ### Docker Issues
 
 If you encounter Docker-related issues:
+
 - Ensure Docker is running
 - Check container status with `docker ps`
 - View logs with `docker logs prometheus` or `docker logs grafana`
@@ -166,6 +183,7 @@ If you encounter Docker-related issues:
 ### Metrics Not Appearing
 
 If metrics aren't showing up in Grafana:
+
 1. Check if the Firehose service is running
 2. Verify Prometheus can reach the metrics endpoint:
    - For Windows: Verify host.docker.internal resolves correctly
@@ -174,6 +192,7 @@ If metrics aren't showing up in Grafana:
 ### Dashboard Import
 
 If the dashboard doesn't appear automatically:
+
 1. Go to Grafana > Dashboards > Import
 2. Upload the JSON file from `grafana/provisioning/dashboards/firehose-dashboard.json`
 
@@ -198,6 +217,7 @@ If you encounter issues with the desktop application:
 ## Windows-Specific Notes
 
 Windows users might need to:
+
 1. Ensure Docker Desktop is configured to use the WSL 2 backend
 2. Check firewall settings if Prometheus can't reach the metrics endpoint
 3. For Windows 7/8/8.1 users, you might need to use Docker Toolbox instead of Docker Desktop
@@ -212,4 +232,4 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - [Prometheus](https://prometheus.io/) - Metrics collection and storage
 - [Grafana](https://grafana.com/) - Dashboard and visualization
 - [OneSignal](https://onesignal.com/) - Push notification service
-- [Electron](https://www.electronjs.org/) - Desktop application framework 
+- [Electron](https://www.electronjs.org/) - Desktop application framework

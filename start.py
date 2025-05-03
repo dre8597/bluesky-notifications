@@ -267,40 +267,43 @@ def start_firehose_service():
         return None, None
 
 def open_dashboard(is_electron_mode=False):
-    """Open the Grafana dashboard in the default browser."""
-    if is_electron_mode:
-        # Make sure this message is immediately flushed to be captured by the Electron app
-        print("Grafana dashboard is ready", flush=True)
-        sys.stdout.flush()
-        return
-
-    url = "http://localhost:3000/d/bluesky/bluesky-notifications-dashboard"
+    """Open the Grafana dashboard in a web browser."""
+    grafana_url = "http://localhost:3000"
+    max_attempts = 30
+    attempt = 0
     
-    # Wait for Grafana to be available
-    max_retries = 30
-    retry_delay = 2
-    success = False
+    print("Waiting for Grafana dashboard to be ready...")
     
-    print("Waiting for Grafana to be available...")
+    # Define a function to send messages to Electron if in electron mode
+    def send_to_electron(message):
+        if is_electron_mode:
+            print(f"TO_ELECTRON:{message}")
+            sys.stdout.flush()
     
-    import urllib.request
-    import urllib.error
-    
-    for retry in range(max_retries):
+    while attempt < max_attempts:
         try:
-            urllib.request.urlopen("http://localhost:3000")
-            success = True
-            break
-        except urllib.error.URLError:
-            print(f"Waiting for Grafana to start ({retry+1}/{max_retries})...")
-            time.sleep(retry_delay)
+            import requests
+            response = requests.get(grafana_url)
+            if response.status_code == 200:
+                print("Grafana dashboard is ready!")
+                
+                # Notify Electron that services are ready
+                send_to_electron("SERVICES_READY")
+                
+                if not is_electron_mode:
+                    # Only open browser automatically in standalone mode
+                    print(f"Opening dashboard at {grafana_url}")
+                    webbrowser.open(grafana_url)
+                return True
+        except Exception as e:
+            print(f"Dashboard not yet ready: {e}")
+        
+        attempt += 1
+        time.sleep(1)
     
-    if success:
-        print(f"Opening dashboard at {url}")
-        webbrowser.open(url)
-    else:
-        print("Timed out waiting for Grafana. Please manually open the dashboard later at:")
-        print(url)
+    print(f"WARNING: Could not connect to Grafana at {grafana_url} after {max_attempts} attempts")
+    send_to_electron(f"ERROR:Could not connect to Grafana at {grafana_url}")
+    return False
 
 def handle_shutdown(firehose_task, loop, is_electron_mode=False):
     """Handle graceful shutdown of services."""
@@ -333,21 +336,28 @@ def handle_shutdown(firehose_task, loop, is_electron_mode=False):
 
 def parse_arguments():
     """Parse command line arguments."""
-    parser = argparse.ArgumentParser(description='Start the Bluesky Notifications Dashboard')
-    parser.add_argument('--electron-mode', action='store_true', help='Run in Electron mode')
-    parser.add_argument('--skip-browser', action='store_true', help='Skip opening browser')
+    parser = argparse.ArgumentParser(description='Start the Bluesky Firehose Notification Service with metrics.')
+    parser.add_argument('--electron-mode', action='store_true', help='Run in Electron app mode')
+    parser.add_argument('--verbose', '-v', action='store_true', help='Enable verbose output')
     return parser.parse_args()
 
 def main():
-    """Main entry point for the application."""
+    """Main function to orchestrate the startup process."""
     args = parse_arguments()
     is_electron_mode = args.electron_mode
-    skip_browser = args.skip_browser
-    
-    print("Starting Bluesky Notifications Dashboard...")
     
     if is_electron_mode:
         print("Running in Electron mode")
+        
+        # If running in Electron, communicate back to the main process
+        def send_to_electron(message):
+            print(f"TO_ELECTRON:{message}")
+            sys.stdout.flush()
+            
+        # Notify Electron that Python has started
+        send_to_electron("PYTHON_STARTED")
+    else:
+        print("Running in standalone mode")
     
     # Check and install dependencies
     check_dependencies()
@@ -373,8 +383,7 @@ def main():
     time.sleep(2)
     
     # Open the dashboard in browser
-    if not skip_browser:
-        open_dashboard(is_electron_mode)
+    open_dashboard(is_electron_mode)
     
     # Set up signal handlers for graceful shutdown
     def signal_handler(sig, frame):

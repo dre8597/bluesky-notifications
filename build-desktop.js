@@ -14,6 +14,9 @@ const config = {
 const isWindows = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
 
+// Check if we're on ARM Mac
+const isArmMac = isMac && process.arch === 'arm64';
+
 // Simple logging function
 function log(message) {
   console.log(`\x1b[36m[Build]\x1b[0m ${message}`);
@@ -125,6 +128,30 @@ async function buildApp() {
     if (platform === 'win' && isMac) {
       log('Skipping Windows build on macOS platform.');
       continue;
+    }
+    
+    if (platform === 'mac' && isMac) {
+      if (isArmMac) {
+        // On ARM Mac, build specifically for arm64
+        log('Building for macOS (arm64)...');
+        try {
+          execSync('npm run build:mac-arm', { stdio: 'inherit' });
+          success('macOS ARM build completed');
+          continue;
+        } catch (err) {
+          error(`macOS ARM build failed: ${err.message}`);
+        }
+      } else {
+        // On Intel Mac, build for x64
+        log('Building for macOS (x64)...');
+        try {
+          execSync('npm run build:mac', { stdio: 'inherit' });
+          success('macOS Intel build completed');
+          continue;
+        } catch (err) {
+          error(`macOS build failed: ${err.message}`);
+        }
+      }
     }
     
     log(`Building for ${platform === 'win' ? 'Windows' : 'macOS'}...`);
