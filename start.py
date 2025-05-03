@@ -230,11 +230,31 @@ def start_docker_services():
         return False
 
 def is_port_in_use(port):
-    """Check if a port is in use."""
-    for conn in psutil.net_connections():
-        if conn.laddr.port == port:
-            return True
-    return False
+    """Check if a port is in use.
+    
+    First tries using psutil (which requires elevated permissions),
+    then falls back to a socket connection attempt method if that fails.
+    """
+    try:
+        # Try the psutil method first (this might fail due to permissions)
+        for conn in psutil.net_connections():
+            if conn.laddr.port == port:
+                return True
+        return False
+    except (psutil.AccessDenied, PermissionError) as e:
+        # Fall back to socket method if we hit permission issues
+        print(f"Permission issue with psutil.net_connections(): {e}")
+        print("Falling back to socket-based port check...")
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                # Try to bind to the port - if it succeeds, the port is free
+                s.bind(("127.0.0.1", port))
+                # Port is free
+                return False
+            except socket.error:
+                # Port is in use
+                return True
 
 def start_firehose_service():
     """Start the Firehose service."""

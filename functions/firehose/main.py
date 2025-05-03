@@ -195,7 +195,7 @@ class FirehoseProcessor:
         """Initialize the FirehoseProcessor with configurable endpoint."""
         self.service_url = service_url # Store the service URL (for logging)
         # Constructor expects Params object or dict, not URL string. Defaults likely correct.
-        self.client = AsyncFirehoseSubscribeReposClient() 
+        self.client = AsyncFirehoseSubscribeReposClient()
         # Modified: Dictionary to store user subscriptions: {did: set(onesignal_player_ids)}
         # This allows multiple devices to receive notifications for the same DID
         self.subscribed_users = {}
@@ -714,50 +714,68 @@ class FirehoseProcessor:
 
     async def start(self):
         """Start processing the firehose."""
+        
         async def on_message_callback(message):
+            print("TRACE: Entering on_message_callback") # Added Trace
             commit = parse_subscribe_repos_message(message)
+            print(f"TRACE: Parsed message type: {type(commit)}") # Added Trace
             
             if not isinstance(commit, models.ComAtprotoSyncSubscribeRepos.Commit):
+                print("TRACE: Not a commit message, returning.") # Added Trace
                 return
                 
             # Record metric for message received
             metrics.record_message_received()
+            print("TRACE: Recorded message_received metric.") # Added Trace
             
             try:
+                print("TRACE: Entering CAR processing block.") # Added Trace
                 # Ensure we get bytes for CAR processing
                 blocks_data = commit.blocks
                 if isinstance(blocks_data, str):
                     blocks_data = blocks_data.encode()
-                    
+                
+                print(f"TRACE: Attempting CAR.from_bytes for commit {commit.seq}") # Added specific trace
                 car = CAR.from_bytes(blocks_data)
-                for op in commit.ops:
+                print("TRACE: CAR file loaded.") # Added Trace
+                print(f"TRACE: Entering ops loop for commit {commit.seq} (op count: {len(commit.ops)})") # Added trace
+                for op_index, op in enumerate(commit.ops):
+                    print(f"TRACE: Processing op {op_index + 1}/{len(commit.ops)}, action: {op.action}") # Added Trace
                     try:
                         if op.action == 'create':
+                            print(f"TRACE: Handling 'create' action for path: {op.path}") # Added Trace
                             # Get the record from the CAR file
                             # Safely handle CID being None
                             if op.cid is None:
+                                print(f"TRACE: op.cid is None for path {op.path}, skipping.") # Added Trace
                                 continue
                                 
+                            print(f"TRACE: Getting record from CAR for cid: {op.cid}") # Added Trace
                             record = car.blocks.get(op.cid)
                             if not record:
+                                print(f"TRACE: Record not found in CAR for cid: {op.cid}, skipping.") # Added Trace
                                 continue
+                            print(f"TRACE: Got record: {record.get('$type', 'N/A')}") # Added Trace
                                 
                             # Parse record
                             uri = None
-                            if record.get('$type') == 'app.bsky.feed.post':
+                            record_type = record.get('$type')
+                            if record_type == 'app.bsky.feed.post':
                                 # For posts, we construct the URI from the commit operation
-                                uri = AtUri.from_str(f'at://{op.path}')
-                            elif 'subject' in record:
+                                uri = AtUri.from_str(f'at://{commit.repo}/{op.path}') # Corrected URI construction
+                                print(f"TRACE: Post URI constructed: {uri}") # Added Trace
+                            elif record_type in ['app.bsky.feed.like', 'app.bsky.feed.repost', 'app.bsky.graph.follow'] and 'subject' in record:
                                 # For other record types that have a subject field
-                                if isinstance(record['subject'], list):
-                                    uri = AtUri.from_str(record['subject'][1]['uri'])
-                                elif isinstance(record['subject'], str):
-                                    uri = AtUri.from_str(record['subject'])
-                                elif isinstance(record['subject'], dict):
-                                    uri = AtUri.from_str(record['subject']['uri'])
+                                subject_data = record['subject']
+                                if isinstance(subject_data, str):
+                                    uri = AtUri.from_str(subject_data) # Direct URI string
+                                elif isinstance(subject_data, dict) and 'uri' in subject_data:
+                                    uri = AtUri.from_str(subject_data['uri']) # URI within a dict
+                                # Handle potential list subjects if necessary, though less common now
+                                print(f"TRACE: {record_type} subject URI constructed: {uri}") # Added Trace
                             
                             if uri:
-                                # Add null check for commit blocks
+                                print(f"TRACE: Getting commit block for commit cid: {commit.commit}") # Added Trace
                                 commit_block = car.blocks.get(commit.commit)
                                 if commit_block is None:
                                     print(f"Warning: Could not find commit block for {commit.commit}")
@@ -768,46 +786,60 @@ class FirehoseProcessor:
                                 if not actor_did:
                                     print(f"Warning: No DID found in commit block")
                                     continue
+                                print(f"TRACE: Actor DID found: {actor_did}") # Added Trace
                                     
                                 # Use a timer context for message processing
                                 with metrics.time_message_processing():
+                                    print(f"TRACE: Calling handle_record for URI: {uri}") # Added Trace
                                     await self.handle_record(uri, record, actor_did)
+                                    print(f"TRACE: Returned from handle_record for URI: {uri}") # Added Trace
                                     # Record successful processing
                                     metrics.record_message_processed()
+                            else:
+                                print(f"TRACE: No URI determined for record type {record_type}, path {op.path}") # Added Trace
                             
                         elif op.action == 'delete':
+                            print(f"TRACE: Handling 'delete' action for path: {op.path}") # Added Trace
                             # Handle deletions if needed
                             pass
                             
                         elif op.action == 'update':
+                            print(f"TRACE: Handling 'update' action for path: {op.path}") # Added Trace
                             # Handle updates if needed
                             pass
                             
                     except Exception as e:
-                        print(f"Error processing operation: {e}")
+                        print(f"Error processing operation {op_index + 1} ({op.action}): {e}") # Modified Error Log
                         # Record processing error
                         metrics.record_processing_error()
                         continue
+                print("TRACE: Finished processing all ops in commit.") # Added Trace
                         
             except Exception as e:
                 print(f"Error processing commit: {e}")
                 # Record processing error
                 metrics.record_processing_error()
+            print("TRACE: Exiting on_message_callback") # Added Trace
 
         async def on_error_callback(error):
             print(f"Error in firehose subscription: {error}") # Keep standard error message
             # Implement reconnection logic here if needed
             await asyncio.sleep(1)
 
+        # Start the firehose client
         while True:
             try:
                 # Use self.service_url which was stored during init
-                print(f"Attempting to connect to firehose: {self.service_url}")
+                print(f"Attempting to connect to firehose: {self.service_url} (Timeout: 30s)")
+                print("TRACE: Entering self.client.start()")
+                # Use original callbacks now
                 await self.client.start(on_message_callback, on_error_callback)
-                print("Firehose client stopped.")
+                print("TRACE: Exited self.client.start()")
+                print("Firehose connection closed normally.")
+                break  # Exit loop if start returns normally
             except Exception as e:
                 print(f"Connection error: {e}")
-                await asyncio.sleep(5)  # Wait before retrying
+                await asyncio.sleep(self.connection_retry_delay)
             else:
                 # If start() returns without exception (e.g., graceful shutdown), break the loop
                 print("Exiting firehose processing loop.")
@@ -1259,7 +1291,7 @@ class FirehoseProcessor:
                             metrics.record_notification_error()
                             continue
                     
-                    # Check memory usage after each batch
+                    # Check memory after each batch
                     await self._check_memory_usage()
                     await asyncio.sleep(0.1)  # Yield to event loop
                 
@@ -1578,7 +1610,8 @@ async def main():
     
     # Start metrics server after initial print
     try:
-        metrics.start_server()
+        # metrics.start_server()
+        pass
     except Exception as e:
         print(f"Failed to start metrics server: {e}")
         # Decide if you want to continue without metrics or exit
