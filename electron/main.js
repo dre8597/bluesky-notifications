@@ -853,14 +853,73 @@ async function startBackend() {
   // Wait for Docker to start
   await new Promise(resolve => setTimeout(resolve, 5000));
   
-  // Start Python services
+  // Start Python services now that Docker is running
+  await startPython(env);
+}
+
+// Check and install required Python packages
+async function checkPythonDependencies(pythonPath) {
+  console.log('Checking Python dependencies...');
+  
+  // List of required packages
+  const requiredPackages = ['psutil'];
+  
+  for (const pkg of requiredPackages) {
+    try {
+      // Check if package is installed
+      console.log(`Checking for Python package: ${pkg}`);
+      execSync(`"${pythonPath}" -c "import ${pkg}"`, { stdio: 'pipe' });
+      console.log(`Python package ${pkg} is already installed.`);
+    } catch (err) {
+      // Package not found, try to install it
+      console.log(`Python package ${pkg} not found. Attempting to install...`);
+      
+      try {
+        dialog.showMessageBox({
+          type: 'info',
+          title: 'Installing Dependencies',
+          message: `Installing required Python package: ${pkg}`,
+          detail: 'This may take a moment. The application will start once dependencies are installed.',
+          buttons: ['OK'],
+          defaultId: 0,
+          noLink: true
+        });
+        
+        const installOutput = execSync(`"${pythonPath}" -m pip install ${pkg}`, { encoding: 'utf8' });
+        console.log(`Successfully installed ${pkg}: ${installOutput}`);
+      } catch (installErr) {
+        console.error(`Failed to install ${pkg}: ${installErr.message}`);
+        dialog.showErrorBox(
+          'Dependency Installation Failed',
+          `Failed to install required Python package: ${pkg}\n\n` +
+          `Error: ${installErr.message}\n\n` +
+          `Please try installing it manually: ${pythonPath} -m pip install ${pkg}`
+        );
+        return false;
+      }
+    }
+  }
+  
+  console.log('All Python dependencies are installed.');
+  return true;
+}
+
+// Start Python services
+async function startPython(env) {
+  // Check and install required dependencies before starting Python
+  const dependenciesOk = await checkPythonDependencies(env.pythonPath);
+  if (!dependenciesOk) {
+    console.error('Failed to ensure all Python dependencies are installed.');
+    return;
+  }
+
   const pyOptions = {
     mode: 'text',
     pythonPath: env.pythonPath,
     scriptPath: path.dirname(env.startScriptPath),
     args: ['--electron-mode']
   };
-  
+
   try {
     console.log('Starting Python with options:', JSON.stringify(pyOptions));
     pythonProcess = new PythonShell(path.basename(env.startScriptPath), pyOptions);
@@ -873,18 +932,58 @@ async function startBackend() {
         const electronMessage = message.substring('TO_ELECTRON:'.length);
         console.log('Message for Electron:', electronMessage);
         
-        // Handle specific messages
-        if (electronMessage === 'PYTHON_STARTED') {
-          console.log('Python process has started successfully');
-        } else if (electronMessage.startsWith('ERROR:')) {
-          dialog.showErrorBox('Python Error', electronMessage.substring('ERROR:'.length));
-        } else if (electronMessage === 'SERVICES_READY') {
-          loadDashboard();
+        try {
+          const jsonMessage = JSON.parse(electronMessage);
+          processJsonMessage(jsonMessage);
+        } catch (err) {
+          console.error('Error parsing JSON message from Python:', err);
         }
       }
-      
-      mainWindow.webContents.send('python-message', message);
     });
+    
+    // Enhanced error handling for the Python process
+    pythonProcess.on('stderr', function(stderr) {
+      console.error('Python stderr:', stderr);
+      
+      // Look for specific permission errors that are common on macOS
+      if (stderr.includes('psutil.AccessDenied') || stderr.includes('Operation not permitted')) {
+        console.error('Detected permission issue with psutil');
+        dialog.showMessageBox({
+          type: 'warning',
+          title: 'Permission Warning',
+          message: 'Limited permissions detected',
+          detail: 'The application needs additional permissions to check network ports. Some functionality may be limited.\n\n' +
+                 'This is a common issue on macOS and won\'t affect most features.',
+          buttons: ['Continue Anyway'],
+          defaultId: 0,
+          noLink: true
+        });
+      }
+    });
+    
+    pythonProcess.on('error', function(err) {
+      console.error('Python process error:', err);
+      dialog.showErrorBox('Python Error', `Python process encountered an error: ${err.message}`);
+    });
+    
+    pythonProcess.on('close', function(exitCode) {
+      console.log(`Python process closed with exit code: ${exitCode}`);
+      
+      if (exitCode !== 0) {
+        console.error(`Python process exited with non-zero code: ${exitCode}`);
+        
+        // Don't show an error dialog for permission issues (we've already handled those)
+        if (!pythonProcess.permissionErrorDetected) {
+          dialog.showErrorBox('Python Error', 
+            `The Python process exited unexpectedly with code ${exitCode}. \n\n` +
+            `Check if Python 3.x is properly installed and all required dependencies are available.\n\n` +
+            `Script path: ${env.startScriptPath}`);
+        }
+      }
+    });
+    
+    // Track whether we've seen a permission error
+    pythonProcess.permissionErrorDetected = false;
     
     // Also listen for stdout for more reliable communication
     pythonProcess.on('stdout', function(message) {
