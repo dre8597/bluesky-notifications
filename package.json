@@ -37,7 +37,6 @@
       "electron/**/*",
       "grafana/**/*",
       "prometheus/**/*",
-      "functions/**/*",
       "requirements.txt",
       "docker-compose.yml",
       "package.json",
@@ -64,6 +63,13 @@
       {
         "from": "docs",
         "to": "docs",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "functions",
+        "to": "functions",
         "filter": [
           "**/*"
         ]

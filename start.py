@@ -23,10 +23,31 @@ def check_dependencies():
         print("Error: pip is not installed. Please install pip first.")
         sys.exit(1)
     
+    # Find the requirements.txt file - check multiple possible locations
+    requirements_paths = [
+        "requirements.txt",                    # Current directory (development mode)
+        "resources/requirements.txt",          # In resources subdirectory (packaged app)
+        "../requirements.txt",                 # Parent directory
+        os.path.join(os.path.dirname(__file__), "requirements.txt"),  # Same directory as script
+        os.path.join(os.path.dirname(__file__), "resources", "requirements.txt")  # Resources subdir relative to script
+    ]
+    
+    requirements_file = None
+    for path in requirements_paths:
+        if os.path.exists(path):
+            requirements_file = path
+            print(f"Found requirements.txt at: {path}")
+            break
+    
+    if not requirements_file:
+        print("Warning: requirements.txt not found. Attempting to continue without installing dependencies...")
+        print("If you encounter import errors, please install dependencies manually.")
+        return
+    
     # Install required packages
     print("Installing required packages...")
     try:
-        subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], check=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-r", requirements_file], check=True)
         print("Dependencies installed successfully.")
     except subprocess.CalledProcessError:
         print("Error installing dependencies. Please check your requirements.txt file.")
@@ -62,22 +83,58 @@ def ensure_directories():
     """Create necessary directories if they don't exist."""
     print("Setting up directories...")
     
+    # Find the working directory for configs (prefer resources directory if it exists)
+    config_base_dir = "."
+    if os.path.exists("resources"):
+        config_base_dir = "resources"
+    elif os.path.exists(os.path.join(os.path.dirname(__file__), "resources")):
+        config_base_dir = os.path.join(os.path.dirname(__file__), "resources")
+    
     # Ensure prometheus directory exists
-    Path("prometheus").mkdir(exist_ok=True)
+    prometheus_dir = os.path.join(config_base_dir, "prometheus")
+    os.makedirs(prometheus_dir, exist_ok=True)
     
     # Ensure grafana directory and subdirectories exist
-    Path("grafana/provisioning/datasources").mkdir(parents=True, exist_ok=True)
-    Path("grafana/provisioning/dashboards").mkdir(parents=True, exist_ok=True)
+    grafana_datasources_dir = os.path.join(config_base_dir, "grafana", "provisioning", "datasources")
+    grafana_dashboards_dir = os.path.join(config_base_dir, "grafana", "provisioning", "dashboards")
+    os.makedirs(grafana_datasources_dir, exist_ok=True)
+    os.makedirs(grafana_dashboards_dir, exist_ok=True)
     
     print("Directories set up successfully.")
+
+def find_resource_file(filename):
+    """Find a resource file in multiple possible locations."""
+    search_paths = [
+        filename,                                                    # Current directory
+        f"resources/{filename}",                                     # Resources subdirectory
+        os.path.join(os.path.dirname(__file__), filename),          # Same directory as script
+        os.path.join(os.path.dirname(__file__), "resources", filename),  # Resources subdir relative to script
+        f"../{filename}",                                           # Parent directory
+    ]
+    
+    for path in search_paths:
+        if os.path.exists(path):
+            print(f"Found {filename} at: {path}")
+            return path
+    
+    return None
 
 def check_config_files():
     """Check if configuration files exist, create them if not."""
     print("Checking configuration files...")
     
+    # Find the working directory for configs (prefer resources directory if it exists)
+    config_base_dir = "."
+    if os.path.exists("resources"):
+        config_base_dir = "resources"
+    elif os.path.exists(os.path.join(os.path.dirname(__file__), "resources")):
+        config_base_dir = os.path.join(os.path.dirname(__file__), "resources")
+    
     # Check prometheus config
-    if not Path("prometheus/prometheus.yml").exists():
+    prometheus_config_path = os.path.join(config_base_dir, "prometheus", "prometheus.yml")
+    if not os.path.exists(prometheus_config_path):
         print("Creating prometheus.yml...")
+        os.makedirs(os.path.dirname(prometheus_config_path), exist_ok=True)
         # This file contains the Prometheus configuration
         prometheus_config = """global:
   scrape_interval: 15s
@@ -108,12 +165,14 @@ scrape_configs:
     # Allow metrics endpoint without TLS
     scheme: http
 """
-        with open("prometheus/prometheus.yml", "w") as f:
+        with open(prometheus_config_path, "w") as f:
             f.write(prometheus_config)
     
     # Check Grafana datasource config
-    if not Path("grafana/provisioning/datasources/prometheus.yml").exists():
+    grafana_datasource_path = os.path.join(config_base_dir, "grafana", "provisioning", "datasources", "prometheus.yml")
+    if not os.path.exists(grafana_datasource_path):
         print("Creating Grafana datasource configuration...")
+        os.makedirs(os.path.dirname(grafana_datasource_path), exist_ok=True)
         datasource_config = """apiVersion: 1
 
 datasources:
@@ -124,12 +183,14 @@ datasources:
     isDefault: true
     editable: false
 """
-        with open("grafana/provisioning/datasources/prometheus.yml", "w") as f:
+        with open(grafana_datasource_path, "w") as f:
             f.write(datasource_config)
     
     # Check Grafana dashboard config
-    if not Path("grafana/provisioning/dashboards/dashboard.yml").exists():
+    grafana_dashboard_config_path = os.path.join(config_base_dir, "grafana", "provisioning", "dashboards", "dashboard.yml")
+    if not os.path.exists(grafana_dashboard_config_path):
         print("Creating Grafana dashboard configuration...")
+        os.makedirs(os.path.dirname(grafana_dashboard_config_path), exist_ok=True)
         dashboard_config = """apiVersion: 1
 
 providers:
@@ -142,25 +203,31 @@ providers:
     options:
       path: /etc/grafana/provisioning/dashboards
 """
-        with open("grafana/provisioning/dashboards/dashboard.yml", "w") as f:
+        with open(grafana_dashboard_config_path, "w") as f:
             f.write(dashboard_config)
     
     # Check if we have the dashboard JSON file
-    if not Path("grafana/provisioning/dashboards/firehose-dashboard.json").exists():
+    grafana_dashboard_json_path = os.path.join(config_base_dir, "grafana", "provisioning", "dashboards", "firehose-dashboard.json")
+    if not os.path.exists(grafana_dashboard_json_path):
         print("Creating Grafana dashboard JSON...")
-        # The dashboard JSON is a complex file, we'll check if it exists in our workspace
-        if Path("grafana/provisioning/dashboards/firehose-dashboard.json").exists():
-            shutil.copy(
-                "grafana/provisioning/dashboards/firehose-dashboard.json",
-                "grafana/provisioning/dashboards/firehose-dashboard.json"
-            )
+        # Check if it exists in the source location first
+        source_dashboard = find_resource_file("grafana/provisioning/dashboards/firehose-dashboard.json")
+        if source_dashboard:
+            os.makedirs(os.path.dirname(grafana_dashboard_json_path), exist_ok=True)
+            shutil.copy(source_dashboard, grafana_dashboard_json_path)
         else:
             print("Warning: Dashboard JSON file not found.")
             print("The basic dashboard will be available, but you'll need to import the dashboard.")
     
     # Check if docker-compose.yml exists
-    if not Path("docker-compose.yml").exists():
-        print("Creating docker-compose.yml...")
+    docker_compose_file = find_resource_file("docker-compose.yml")
+    if not docker_compose_file:
+        docker_compose_path = os.path.join(config_base_dir, "docker-compose.yml")
+        print(f"Creating docker-compose.yml at {docker_compose_path}...")
+        
+        # Ensure the directory exists
+        os.makedirs(os.path.dirname(docker_compose_path) if os.path.dirname(docker_compose_path) else ".", exist_ok=True)
+        
         docker_compose = """version: '3.8'
 
 services:
@@ -208,7 +275,7 @@ volumes:
   prometheus_data:
   grafana_data:
 """
-        with open("docker-compose.yml", "w") as f:
+        with open(docker_compose_path, "w") as f:
             f.write(docker_compose)
     
     print("Configuration files checked and created if needed.")
@@ -217,17 +284,36 @@ def start_docker_services():
     """Start Docker Compose services."""
     print("Starting Docker services (Prometheus and Grafana)...")
     
+    # Find docker-compose.yml file
+    docker_compose_file = find_resource_file("docker-compose.yml")
+    if not docker_compose_file:
+        print("Error: docker-compose.yml not found!")
+        return False
+    
+    # Change to the directory containing docker-compose.yml
+    compose_dir = os.path.dirname(docker_compose_file) or "."
+    original_cwd = os.getcwd()
+    
     try:
+        os.chdir(compose_dir)
+        print(f"Changed working directory to: {os.getcwd()}")
+        
+        # Use the basename of the file since we're in the correct directory
+        compose_filename = os.path.basename(docker_compose_file)
+        
         # Pull images first to ensure we have the latest versions
-        subprocess.run(["docker", "compose", "pull"], check=True)
+        subprocess.run(["docker", "compose", "-f", compose_filename, "pull"], check=True)
         
         # Start services in detached mode
-        subprocess.run(["docker", "compose", "up", "-d"], check=True)
+        subprocess.run(["docker", "compose", "-f", compose_filename, "up", "-d"], check=True)
         print("Docker services started successfully.")
         return True
     except subprocess.CalledProcessError as e:
         print(f"Error starting Docker services: {e}")
         return False
+    finally:
+        # Always return to the original directory
+        os.chdir(original_cwd)
 
 def is_port_in_use(port):
     """Check if a port is in use.

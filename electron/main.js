@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn, exec } = require('child_process');
 const { execSync } = require('child_process');
+const os = require('os');
 
 // Add a safer way to check development mode
 let isDev = false;
@@ -241,19 +242,32 @@ async function checkDocker() {
     // Check Python
     const checkPython = await new Promise((resolve, reject) => {
       console.log(`Checking Python with command: ${pythonToCheck} --version`);
-      const checkProcess = spawn(pythonToCheck, ['--version']);
       
-      checkProcess.on('close', (code) => {
-        if (code === 0) {
-          resolve(true);
-        } else {
-          reject(new Error(`Python check process exited with code ${code}`));
-        }
-      });
+      // Set a proper working directory for the spawn call
+      const spawnOptions = {
+        cwd: process.resourcesPath || process.cwd(),
+        stdio: 'pipe'
+      };
       
-      checkProcess.on('error', (err) => {
+      try {
+        const checkProcess = spawn(pythonToCheck, ['--version'], spawnOptions);
+        
+        checkProcess.on('close', (code) => {
+          if (code === 0) {
+            resolve(true);
+          } else {
+            reject(new Error(`Python check process exited with code ${code}`));
+          }
+        });
+        
+        checkProcess.on('error', (err) => {
+          console.error('Python spawn error:', err);
+          reject(err);
+        });
+      } catch (err) {
+        console.error('Error creating Python check process:', err);
         reject(err);
-      });
+      }
     });
     
     console.log('Python check passed');
@@ -913,15 +927,29 @@ async function startPython(env) {
     return;
   }
 
+  // Validate the script path before proceeding
+  const scriptDir = path.dirname(env.startScriptPath);
+  if (!fs.existsSync(scriptDir)) {
+    console.error(`Script directory does not exist: ${scriptDir}`);
+    dialog.showErrorBox('Python Error', `Script directory not found: ${scriptDir}`);
+    return;
+  }
+
+  // Ensure we have a valid working directory
+  const workingDir = fs.existsSync(scriptDir) ? scriptDir : process.resourcesPath || os.tmpdir();
+  
   const pyOptions = {
     mode: 'text',
     pythonPath: env.pythonPath,
-    scriptPath: path.dirname(env.startScriptPath),
+    scriptPath: workingDir,
     args: ['--electron-mode']
   };
 
   try {
     console.log('Starting Python with options:', JSON.stringify(pyOptions));
+    console.log(`Script path: ${env.startScriptPath}`);
+    console.log(`Working directory: ${workingDir}`);
+    
     pythonProcess = new PythonShell(path.basename(env.startScriptPath), pyOptions);
     
     pythonProcess.on('message', function (message) {
