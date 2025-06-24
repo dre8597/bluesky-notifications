@@ -591,7 +591,10 @@ async function stopServices() {
     if (pythonProcess) {
       console.log('Stopping Python process...');
       try {
-        pythonProcess.end();
+        // Use the kill() method for a more forceful shutdown if needed
+        if (!pythonProcess.kill()) {
+            pythonProcess.kill('SIGKILL');
+        }
       } catch (err) {
         console.error('Error stopping Python process:', err);
       }
@@ -601,85 +604,41 @@ async function stopServices() {
     // Stop Docker services
     console.log('Stopping Docker services...');
     
-    // Use the detected Docker path if available
-    let dockerCommand = 'docker-compose down';
+    // Use the detected Docker path if available, otherwise default to 'docker'
+    const dockerExecutable = detectedDockerPath || 'docker';
     
-    if (detectedDockerPath) {
-      console.log(`Using detected Docker path: ${detectedDockerPath}`);
-      dockerCommand = `"${detectedDockerPath}" compose down`;
-    } else if (process.platform === 'darwin') {
-      // If no Docker path is detected yet, check the common paths on macOS
-      const macOSDockerPaths = [
-        '/Applications/Docker.app/Contents/Resources/bin/docker',
-        '/usr/local/bin/docker',
-        '/opt/homebrew/bin/docker',
-        'docker'
-      ];
-      
-      for (const dockerPath of macOSDockerPaths) {
-        try {
-          console.log(`Checking Docker at: ${dockerPath}`);
-          const result = execSync(`"${dockerPath}" --version`, { encoding: 'utf8' });
-          console.log(`Docker found: ${result.trim()}`);
-          
-          // Also check if Docker daemon is running
-          try {
-            execSync(`"${dockerPath}" info`, { encoding: 'utf8' });
-            console.log('Docker daemon is running');
-            detectedDockerPath = dockerPath;
-            break;
-          } catch (daemonErr) {
-            console.error('Docker daemon not running:', daemonErr.message);
-            dialog.showMessageBox({
-              type: 'error',
-              title: 'Docker Not Running',
-              message: 'Docker is installed but not running.',
-              detail: 'Please start Docker Desktop and try again.',
-              buttons: ['OK'],
-              defaultId: 0,
-              noLink: true
-            });
-            return { installed: false };
-          }
-        } catch (err) {
-          console.log(`Docker not found at ${dockerPath}: ${err.message}`);
-          // Continue to the next path
-        }
-      }
-    }
+    // Determine the correct working directory (where docker-compose.yml is)
+    const composeDir = isDev 
+      ? path.join(app.getAppPath(), 'resources') 
+      : process.resourcesPath;
+
+    const composeDownCommand = `"${dockerExecutable}" compose down --remove-orphans`;
     
-    console.log(`Executing Docker stop command: ${dockerCommand}`);
-    exec(dockerCommand, { cwd: projectRoot }, (error) => {
+    console.log(`Executing Docker stop command: ${composeDownCommand}`);
+    console.log(`In working directory: ${composeDir}`);
+
+    exec(composeDownCommand, { cwd: composeDir }, (error, stdout, stderr) => {
       if (error) {
-        console.error('Error stopping Docker services:', error);
+        console.error('Error stopping Docker services gracefully:', error);
         
-        // If the first attempt failed, try the legacy docker-compose command
-        if (dockerCommand.includes('compose')) {
-          console.log('Trying legacy docker-compose command as fallback');
-          
-          let legacyCommand = 'docker-compose down';
-          if (detectedDockerPath && detectedDockerPath !== 'docker') {
-            // Try using docker-compose from the same directory as docker
-            const dockerDir = path.dirname(detectedDockerPath);
-            const dockerComposePath = path.join(dockerDir, 'docker-compose');
-            if (fs.existsSync(dockerComposePath)) {
-              legacyCommand = `"${dockerComposePath}" down`;
-            }
+        // If 'down' fails, try to forcefully remove the containers
+        const forceRemoveCommand = `"${dockerExecutable}" rm -f prometheus grafana`;
+        console.log(`Graceful shutdown failed. Forcefully removing containers: ${forceRemoveCommand}`);
+        
+        exec(forceRemoveCommand, { cwd: composeDir }, (rmError) => {
+          if (rmError) {
+            console.error('Error forcefully removing containers:', rmError);
+            dialog.showErrorBox(
+              'Docker Shutdown Error',
+              'Failed to stop Docker containers. Please stop them manually via Docker Desktop.'
+            );
+          } else {
+            console.log('Containers forcefully removed.');
           }
-          
-          console.log(`Executing legacy command: ${legacyCommand}`);
-          exec(legacyCommand, { cwd: projectRoot }, (error2) => {
-            if (error2) {
-              console.error('Error stopping Docker services with legacy command:', error2);
-            }
-            console.log('All services stopped (after legacy attempt)');
-            resolve();
-          });
-        } else {
           resolve();
-        }
+        });
       } else {
-        console.log('All services stopped');
+        console.log('Docker services stopped successfully.');
         resolve();
       }
     });
@@ -752,6 +711,66 @@ app.on('before-quit', async (event) => {
 });
 
 // IPC events for renderer process communication could be added here 
+
+// Process JSON messages from Python
+function processJsonMessage(jsonMessage) {
+  console.log('Processing message from Python:', jsonMessage);
+  
+  if (jsonMessage.status) {
+    // Send status updates to the renderer process
+    if (mainWindow && mainWindow.webContents) {
+      mainWindow.webContents.send('app:status', jsonMessage);
+    }
+    
+    switch (jsonMessage.status) {
+      case 'PYTHON_STARTED':
+        console.log('Python backend started successfully');
+        updateServiceStatus('python', true);
+        break;
+        
+      case 'SERVICES_READY':
+        console.log('All services are ready, loading dashboard...');
+        updateServiceStatus('services', true);
+        // Give it a moment for everything to fully initialize
+        setTimeout(() => {
+          loadDashboard();
+        }, 2000);
+        break;
+        
+      case 'ERROR':
+        console.error('Error from Python:', jsonMessage.message);
+        if (mainWindow && mainWindow.webContents) {
+          mainWindow.webContents.send('app:error', {
+            message: jsonMessage.message || 'Unknown error occurred'
+          });
+        }
+        break;
+        
+      default:
+        console.log('Unknown status from Python:', jsonMessage.status);
+    }
+  }
+}
+
+// Track service status
+let serviceStatus = {
+  python: false,
+  docker: false,
+  services: false
+};
+
+function updateServiceStatus(service, status) {
+  serviceStatus[service] = status;
+  
+  // Send updated status to renderer
+  if (mainWindow && mainWindow.webContents) {
+    mainWindow.webContents.send('service:status', {
+      service: service,
+      status: status,
+      allServices: serviceStatus
+    });
+  }
+}
 
 // New function to start backend
 async function startBackend() {
@@ -851,6 +870,10 @@ async function startBackend() {
           'Docker Compose Error',
           `Docker Compose process exited unexpectedly with code ${code}. Please check the logs.`
         );
+      } else if (code === 0) {
+        // Docker started successfully
+        console.log('Docker services started successfully');
+        updateServiceStatus('docker', true);
       }
       // You might want to send an IPC message here to status.html indicating success/failure based on 'code' and 'dockerProcess.hasFailed'
       // e.g., mainWindow.webContents.send('docker-status', { success: code === 0 && !dockerProcess.hasFailed });

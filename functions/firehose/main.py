@@ -810,15 +810,11 @@ class FirehoseProcessor:
                 print(f"Attempting to connect to firehose: {self.service_url} (Timeout: 30s)")
                 # Use original callbacks now
                 await self.client.start(on_message_callback, on_error_callback)
-                print("Firehose connection closed normally.")
-                break  # Exit loop if start returns normally
+                print("Firehose connection closed, attempting to reconnect...")
+                await asyncio.sleep(self.connection_retry_delay)  # Wait before reconnecting
             except Exception as e:
                 print(f"Connection error: {e}")
                 await asyncio.sleep(self.connection_retry_delay)
-            else:
-                # If start() returns without exception (e.g., graceful shutdown), break the loop
-                print("Exiting firehose processing loop.")
-                break
 
     async def handle_record(self, uri: AtUri, record: dict, actor_did: AtUri):
         """Handle a record from the firehose with optimized processing."""
@@ -1623,18 +1619,26 @@ async def main():
         print(f"Error during delayed import/init: {e}")
         return # Stop execution if imports/init fail
     
-    # Start metrics server after initial print
+    # Start metrics server immediately after basic initialization
     try:
-        # metrics.start_server()
-        pass
+        metrics.start_server()
+        print("Metrics server started on port 9092")
     except Exception as e:
         print(f"Failed to start metrics server: {e}")
-        # Decide if you want to continue without metrics or exit
-        # return 
+        # Continue without metrics rather than exiting
+        pass
     
     # Create and initialize the processor
     processor = FirehoseProcessor()
+    
+    # Initialize basic metrics with default values so dashboard shows something
+    metrics.update_memory_metrics(50, 512)  # Default memory values
+    metrics.update_subscription_metrics(0, 0, 0, 0)  # Default subscription values
+    metrics.update_queue_size(0)  # Default queue size
+    
+    print("Starting processor initialization...")
     await processor.initialize()
+    print("Processor initialization completed")
     
     try:
         # Start processing the firehose
@@ -1649,7 +1653,5 @@ async def main():
         print("Firehose Notification Service stopped.")
 
 if __name__ == "__main__":
-    pass # No actions needed here anymore for module execution
-
-# Run the main async function
-asyncio.run(main())
+    # Run the main async function only when script is executed directly
+    asyncio.run(main())

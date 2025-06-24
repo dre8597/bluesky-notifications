@@ -76,6 +76,10 @@
       color: #4caf50;
     }
     
+    .status-icon.error {
+      color: #f44336;
+    }
+    
     .status-text {
       flex: 1;
     }
@@ -152,55 +156,105 @@
     let progress = 10;
     const progressBar = document.getElementById('progress');
     
-    // Simulate progress of services starting
+    // Track which services have started
+    let servicesStarted = {
+      docker: false,
+      prometheus: false,
+      grafana: false,
+      firehose: false
+    };
+    
+    // Update progress based on services started
     function updateProgress() {
-      if (progress < 90) {
-        progress += Math.random() * 5;
+      const startedCount = Object.values(servicesStarted).filter(Boolean).length;
+      const totalServices = Object.keys(servicesStarted).length;
+      const newProgress = Math.max(10, (startedCount / totalServices) * 100);
+      
+      if (newProgress > progress) {
+        progress = newProgress;
         progressBar.style.width = progress + '%';
-        setTimeout(updateProgress, 500);
       }
     }
     
-    // Simulate services starting one by one
-    setTimeout(() => {
-      document.querySelector('#docker-status .status-icon').innerHTML = '✓';
-      document.querySelector('#docker-status .status-icon').className = 'status-icon success';
-      document.querySelector('#docker-status .status-text').textContent = 'Docker services started';
-    }, 3000);
-    
-    setTimeout(() => {
-      document.querySelector('#prometheus-status .status-icon').innerHTML = '✓';
-      document.querySelector('#prometheus-status .status-icon').className = 'status-icon success';
-      document.querySelector('#prometheus-status .status-text').textContent = 'Prometheus started';
-    }, 6000);
-    
-    setTimeout(() => {
-      document.querySelector('#grafana-status .status-icon').innerHTML = '✓';
-      document.querySelector('#grafana-status .status-icon').className = 'status-icon success';
-      document.querySelector('#grafana-status .status-text').textContent = 'Grafana started';
-    }, 9000);
-    
-    setTimeout(() => {
-      document.querySelector('#firehose-status .status-icon').innerHTML = '✓';
-      document.querySelector('#firehose-status .status-icon').className = 'status-icon success';
-      document.querySelector('#firehose-status .status-text').textContent = 'Firehose service started';
-      progress = 100;
-      progressBar.style.width = '100%';
-    }, 12000);
-    
-    // Start updating progress
-    updateProgress();
+    // Update service status in UI
+    function updateServiceStatus(serviceId, status, text) {
+      const statusItem = document.getElementById(serviceId);
+      if (statusItem) {
+        const icon = statusItem.querySelector('.status-icon');
+        const textEl = statusItem.querySelector('.status-text');
+        
+        if (status === 'success') {
+          icon.innerHTML = '✓';
+          icon.className = 'status-icon success';
+          servicesStarted[serviceId.replace('-status', '')] = true;
+        } else if (status === 'error') {
+          icon.innerHTML = '✗';
+          icon.className = 'status-icon error';
+          icon.style.color = '#f44336';
+        } else {
+          icon.innerHTML = '⟳';
+          icon.className = 'status-icon loading';
+        }
+        
+        if (text) {
+          textEl.textContent = text;
+        }
+        
+        updateProgress();
+      }
+    }
     
     // Listen for messages from the main process
     window.electron?.receive('app:status', (status) => {
-      // Update UI based on status updates from the main process
       console.log('Status update:', status);
+      
+      if (status.status === 'PYTHON_STARTED') {
+        updateServiceStatus('firehose-status', 'success', 'Firehose service started');
+      } else if (status.status === 'SERVICES_READY') {
+        // Mark all services as completed
+        updateServiceStatus('docker-status', 'success', 'Docker services started');
+        updateServiceStatus('prometheus-status', 'success', 'Prometheus started');
+        updateServiceStatus('grafana-status', 'success', 'Grafana started');
+        updateServiceStatus('firehose-status', 'success', 'Firehose service started');
+      }
+    });
+    
+    window.electron?.receive('service:status', (statusData) => {
+      console.log('Service status update:', statusData);
+      
+      if (statusData.service === 'python' && statusData.status) {
+        updateServiceStatus('firehose-status', 'success', 'Firehose service started');
+      }
+    });
+    
+    window.electron?.receive('app:error', (error) => {
+      console.error('Application error:', error);
+      
+      // Show error in UI
+      const container = document.querySelector('.container');
+      const errorDiv = document.createElement('div');
+      errorDiv.style.cssText = `
+        background: #f44336;
+        color: white;
+        padding: 15px;
+        border-radius: 5px;
+        margin-top: 20px;
+        text-align: left;
+      `;
+      errorDiv.innerHTML = `
+        <strong>Error:</strong> ${error.message || 'An unknown error occurred'}
+      `;
+      container.appendChild(errorDiv);
     });
     
     window.electron?.receive('app:ready', () => {
-      // Dashboard is ready, no need to do anything as the main process will load the dashboard
       console.log('Dashboard ready');
+      progress = 100;
+      progressBar.style.width = '100%';
     });
+    
+    // Start with initial progress
+    updateProgress();
   </script>
 </body>
 </html> 

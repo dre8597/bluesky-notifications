@@ -7,6 +7,7 @@ import webbrowser
 import platform
 import shutil
 import argparse
+import json
 from pathlib import Path
 import psutil
 import signal
@@ -280,6 +281,16 @@ volumes:
     
     print("Configuration files checked and created if needed.")
 
+def send_to_electron(data):
+    """Send a JSON-formatted message to the Electron main process."""
+    try:
+        message = json.dumps(data)
+        print(f"TO_ELECTRON:{message}", flush=True)
+    except TypeError as e:
+        # Fallback for non-serializable data
+        error_message = json.dumps({'status': 'ERROR', 'message': f"Serialization error: {e}"})
+        print(f"TO_ELECTRON:{error_message}", flush=True)
+
 def start_docker_services():
     """Start Docker Compose services."""
     print("Starting Docker services (Prometheus and Grafana)...")
@@ -301,6 +312,10 @@ def start_docker_services():
         # Use the basename of the file since we're in the correct directory
         compose_filename = os.path.basename(docker_compose_file)
         
+        # Stop any running containers from a previous session to avoid conflicts
+        print("Stopping existing containers...")
+        subprocess.run(["docker", "compose", "-f", compose_filename, "down"], check=False)
+
         # Pull images first to ensure we have the latest versions
         subprocess.run(["docker", "compose", "-f", compose_filename, "pull"], check=True)
         
@@ -381,11 +396,13 @@ def open_dashboard(is_electron_mode=False):
     print("Waiting for Grafana dashboard to be ready...")
     
     # Define a function to send messages to Electron if in electron mode
-    def send_to_electron(message):
+    def notify_electron(status, message=None):
         if is_electron_mode:
-            print(f"TO_ELECTRON:{message}")
-            sys.stdout.flush()
-    
+            payload = {'status': status}
+            if message:
+                payload['message'] = message
+            send_to_electron(payload)
+
     while attempt < max_attempts:
         try:
             import requests
@@ -394,7 +411,7 @@ def open_dashboard(is_electron_mode=False):
                 print("Grafana dashboard is ready!")
                 
                 # Notify Electron that services are ready
-                send_to_electron("SERVICES_READY")
+                notify_electron("SERVICES_READY")
                 
                 if not is_electron_mode:
                     # Only open browser automatically in standalone mode
@@ -408,7 +425,7 @@ def open_dashboard(is_electron_mode=False):
         time.sleep(1)
     
     print(f"WARNING: Could not connect to Grafana at {grafana_url} after {max_attempts} attempts")
-    send_to_electron(f"ERROR:Could not connect to Grafana at {grafana_url}")
+    notify_electron("ERROR", f"Could not connect to Grafana at {grafana_url}")
     return False
 
 def handle_shutdown(firehose_task, loop, is_electron_mode=False):
@@ -454,14 +471,7 @@ def main():
     
     if is_electron_mode:
         print("Running in Electron mode")
-        
-        # If running in Electron, communicate back to the main process
-        def send_to_electron(message):
-            print(f"TO_ELECTRON:{message}")
-            sys.stdout.flush()
-            
-        # Notify Electron that Python has started
-        send_to_electron("PYTHON_STARTED")
+        send_to_electron({'status': 'PYTHON_STARTED'})
     else:
         print("Running in standalone mode")
     

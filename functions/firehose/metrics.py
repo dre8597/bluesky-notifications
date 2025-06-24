@@ -43,10 +43,32 @@ class FirehoseMetrics:
     def start_server(self):
         """Start the Prometheus HTTP server."""
         try:
-            start_http_server(self.port + 1)  # Use port+1 (e.g., 9092) for Prometheus client
-            print(f"Prometheus metrics server started on port {self.port + 1}", flush=True)
+            # Try the intended port first (9092 for default setup)
+            target_port = self.port + 1
+            print(f"Attempting to start Prometheus metrics server on port {target_port}...", flush=True)
+            start_http_server(target_port)
+            print(f"✅ Prometheus metrics server started successfully on port {target_port}", flush=True)
+            print(f"📊 Metrics available at: http://localhost:{target_port}/metrics", flush=True)
+        except OSError as e:
+            if "Address already in use" in str(e):
+                # Try alternative ports if the default is in use
+                print(f"⚠️  Port {target_port} is in use, trying alternative ports...", flush=True)
+                for alt_port in [9093, 9094, 9095, 8092, 8093]:
+                    try:
+                        print(f"Trying port {alt_port}...", flush=True)
+                        start_http_server(alt_port)
+                        print(f"✅ Prometheus metrics server started on alternative port {alt_port}", flush=True)
+                        print(f"📊 Metrics available at: http://localhost:{alt_port}/metrics", flush=True)
+                        return
+                    except OSError:
+                        continue
+                print(f"❌ Could not start metrics server on any port", flush=True)
+            else:
+                print(f"❌ Error starting Prometheus server: {e}", flush=True)
         except Exception as e:
-            print(f"Error starting Prometheus server on port {self.port + 1}: {e}", flush=True)
+            print(f"❌ Unexpected error starting Prometheus server: {e}", flush=True)
+            import traceback
+            traceback.print_exc()
 
     def update_memory_metrics(self, current_mb, limit_mb):
         """Update memory usage metrics."""

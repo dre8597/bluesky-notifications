@@ -15,14 +15,14 @@ rule_files:
 scrape_configs:
   - job_name: "prometheus"
     static_configs:
-      - targets: ["localhost:9091"]
+      - targets: ["localhost:9090"]
 
   - job_name: "firehose"
     scrape_interval: 5s
     static_configs:
-      - targets: ["host.docker.internal:9091"]  # Updated port for the Flask metrics server
-      # - targets: ["172.17.0.1:9091"]  # For Linux Docker
-      # - targets: ["localhost:9091"]  # For direct host access
+      - targets: ["host.docker.internal:9092"] # Updated port for the firehose metrics server
+      # - targets: ["172.17.0.1:9092"]  # For Linux Docker
+      # - targets: ["localhost:9092"]  # For direct host access
 
     # Allow metrics endpoint without TLS
-    scheme: http 
+    scheme: http
