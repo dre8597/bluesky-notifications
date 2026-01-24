@@ -95,6 +95,8 @@ If you prefer to set up components manually:
 
 ### Prerequisites
 
+**Note**: Docker and OneSignal are only required for the full feature set. You can run core functionality in dry-run mode without these dependencies. See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+
 - Python 3.8 or higher
 - Docker and Docker Compose
 - OneSignal account with API key
@@ -214,13 +216,88 @@ If you encounter issues with the desktop application:
    - Try running with administrator/elevated privileges
    - Check for conflicting processes using required ports
 
+For additional support options, see [SUPPORT.md](SUPPORT.md).
+
 ## Windows-Specific Notes
 
-Windows users might need to:
+Windows users using the full metrics stack might need to:
 
 1. Ensure Docker Desktop is configured to use the WSL 2 backend
 2. Check firewall settings if Prometheus can't reach the metrics endpoint
 3. For Windows 7/8/8.1 users, you might need to use Docker Toolbox instead of Docker Desktop
+
+**Note**: Docker is only required for the metrics dashboard (Grafana/Prometheus). Core notification functionality works without Docker using dry-run mode.
+
+---
+
+## Contributing
+
+We welcome contributions from the community! Whether you're fixing bugs, adding features, or improving documentation, your help is appreciated.
+
+### Quick Start for Contributors
+
+1. Read the [Contributing Guide](CONTRIBUTING.md) for detailed instructions
+2. Check the [Code of Conduct](CODE_OF_CONDUCT.md)
+3. Browse [open issues](https://github.com/demondrelivingston/bluesky-notifications/issues) or create a new one
+4. Submit a pull request
+
+**Note for Contributors**: You can contribute to core functionality without Docker or OneSignal by using dry-run mode. See [CONTRIBUTING.md](CONTRIBUTING.md) for details on minimal setup.
+
+### Development Setup
+
+For full development setup instructions, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Quick minimal setup** (no Docker/OneSignal required):
+```bash
+pip install -r requirements.txt
+npm install
+python -m functions.firehose.main --dry-run
+```
+
+## Security
+
+Security is important to us. If you discover a security vulnerability:
+
+- **Do NOT** create a public GitHub issue
+- See [SECURITY.md](SECURITY.md) for responsible disclosure instructions
+- We'll work with you to address the issue promptly
+
+### Security Best Practices
+
+⚠️ **Never commit secrets**: This project requires API keys for OneSignal. Always use environment variables (`.env` file) and never commit credentials to version control.
+
+See [SECURITY.md](SECURITY.md) for complete security guidelines.
+
+## Support
+
+Need help? Here's how to get support:
+
+- 📖 **Documentation**: Check the [README](README.md) and [troubleshooting section](#troubleshooting)
+- 💬 **Discussions**: Ask questions in [GitHub Discussions](https://github.com/demondrelivingston/bluesky-notifications/discussions)
+- 🐛 **Bug Reports**: Create an [issue](https://github.com/demondrelivingston/bluesky-notifications/issues/new/choose) using the bug report template
+- 💡 **Feature Requests**: Submit via [issues](https://github.com/demondrelivingston/bluesky-notifications/issues/new/choose)
+
+⚠️ **Important**: Never share API keys, credentials, or sensitive information in issues or discussions. See [SUPPORT.md](SUPPORT.md) for details.
+
+For more information, see [SUPPORT.md](SUPPORT.md).
+
+## Governance
+
+This project follows a lightweight, maintainer-driven governance model:
+
+- **Decision Making**: Consensus-based with maintainer oversight
+- **Becoming a Maintainer**: Demonstrated technical competence and community engagement
+- **Release Process**: Semantic Versioning with regular minor releases
+
+For details, see [GOVERNANCE.md](GOVERNANCE.md).
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for a detailed history of changes, releases, and version information.
+
+We follow [Keep a Changelog](https://keepachangelog.com/) format and [Semantic Versioning](https://semver.org/).
+
+---
 
 ## License
 
