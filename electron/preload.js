@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld(
     },
     // Receive messages from main process
     receive: (channel, func) => {
-      const validChannels = ['app:status', 'app:ready'];
+      const validChannels = ['app:status', 'app:ready', 'service:status', 'app:error'];
       if (validChannels.includes(channel)) {
         // Deliberately strip event as it includes `sender` 
         ipcRenderer.on(channel, (event, ...args) => func(...args));

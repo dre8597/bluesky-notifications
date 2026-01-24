@@ -7,5 +7,8 @@
     "python.testing.unittestEnabled": false,
     "python.testing.nosetestsEnabled": false,
     "python.linting.enabled": true,
-    "python.linting.pylintEnabled": true
+    "python.linting.pylintEnabled": true,
+    "cursorpyright.analysis.extraPaths": [
+        "${workspaceFolder}/functions"
+    ]
 } 

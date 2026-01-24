@@ -4,8 +4,8 @@
             {
                 "builtIn": 1,
                 "datasource": {
-                    "type": "datasource",
-                    "uid": "grafana"
+                    "type": "grafana",
+                    "uid": "-- Grafana --"
                 },
                 "enable": true,
                 "hide": true,
@@ -28,6 +28,19 @@
     "links": [],
     "liveNow": false,
     "panels": [
+        {
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 0
+            },
+            "id": 100,
+            "panels": [],
+            "title": "System Health",
+            "type": "row"
+        },
         {
             "datasource": {
                 "type": "prometheus",
@@ -88,9 +101,9 @@
             },
             "gridPos": {
                 "h": 8,
-                "w": 12,
+                "w": 8,
                 "x": 0,
-                "y": 0
+                "y": 1
             },
             "id": 1,
             "options": {
@@ -169,9 +182,9 @@
             },
             "gridPos": {
                 "h": 8,
-                "w": 12,
-                "x": 12,
-                "y": 0
+                "w": 8,
+                "x": 8,
+                "y": 1
             },
             "id": 2,
             "options": {
@@ -211,6 +224,87 @@
             "fieldConfig": {
                 "defaults": {
                     "color": {
+                        "mode": "thresholds"
+                    },
+                    "mappings": [],
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "yellow",
+                                "value": 50
+                            },
+                            {
+                                "color": "red",
+                                "value": 100
+                            }
+                        ]
+                    },
+                    "unit": "none"
+                },
+                "overrides": []
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 16,
+                "y": 1
+            },
+            "id": 5,
+            "options": {
+                "orientation": "auto",
+                "reduceOptions": {
+                    "calcs": [
+                        "lastNotNull"
+                    ],
+                    "fields": "",
+                    "values": false
+                },
+                "showThresholdLabels": false,
+                "showThresholdMarkers": true
+            },
+            "pluginVersion": "9.3.1",
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "PBFA97CFB590B2093"
+                    },
+                    "editorMode": "code",
+                    "expr": "firehose_queue_size",
+                    "legendFormat": "Queue Size",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "Notification Queue Size",
+            "type": "gauge"
+        },
+        {
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 9
+            },
+            "id": 101,
+            "panels": [],
+            "title": "Message Processing",
+            "type": "row"
+        },
+        {
+            "datasource": {
+                "type": "prometheus",
+                "uid": "PBFA97CFB590B2093"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
                         "mode": "palette-classic"
                     },
                     "custom": {
@@ -265,7 +359,7 @@
                 "h": 8,
                 "w": 8,
                 "x": 0,
-                "y": 8
+                "y": 10
             },
             "id": 3,
             "options": {
@@ -287,7 +381,7 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_messages_received_total",
+                    "expr": "rate(firehose_messages_received_total[5m])",
                     "legendFormat": "Messages Received",
                     "range": true,
                     "refId": "A"
@@ -298,13 +392,13 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_messages_processed_total",
+                    "expr": "rate(firehose_messages_processed_total[5m])",
                     "legendFormat": "Messages Processed",
                     "range": true,
                     "refId": "B"
                 }
             ],
-            "title": "Messages Received vs Processed",
+            "title": "Message Rate (per second)",
             "type": "timeseries"
         },
         {
@@ -361,7 +455,7 @@
                             }
                         ]
                     },
-                    "unit": "none"
+                    "unit": "s"
                 },
                 "overrides": []
             },
@@ -369,9 +463,9 @@
                 "h": 8,
                 "w": 8,
                 "x": 8,
-                "y": 8
+                "y": 10
             },
-            "id": 4,
+            "id": 7,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -391,35 +485,13 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_notifications_sent_total",
-                    "legendFormat": "Notifications Sent",
+                    "expr": "rate(firehose_message_processing_seconds_sum[1m]) / rate(firehose_message_processing_seconds_count[1m])",
+                    "legendFormat": "Avg. Message Processing Time",
                     "range": true,
                     "refId": "A"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "firehose_notification_errors_total",
-                    "legendFormat": "Notification Errors",
-                    "range": true,
-                    "refId": "B"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "firehose_rate_limited_notifications_total",
-                    "legendFormat": "Rate Limited",
-                    "range": true,
-                    "refId": "C"
                 }
             ],
-            "title": "Notifications",
+            "title": "Message Processing Time",
             "type": "timeseries"
         },
         {
@@ -430,26 +502,9 @@
             "fieldConfig": {
                 "defaults": {
                     "color": {
-                        "mode": "thresholds"
+                        "mode": "palette-classic"
                     },
                     "mappings": [],
-                    "thresholds": {
-                        "mode": "absolute",
-                        "steps": [
-                            {
-                                "color": "green",
-                                "value": null
-                            },
-                            {
-                                "color": "yellow",
-                                "value": 50
-                            },
-                            {
-                                "color": "red",
-                                "value": 100
-                            }
-                        ]
-                    },
                     "unit": "none"
                 },
                 "overrides": []
@@ -458,22 +513,21 @@
                 "h": 8,
                 "w": 8,
                 "x": 16,
-                "y": 8
+                "y": 10
             },
-            "id": 5,
+            "id": 10,
             "options": {
-                "orientation": "auto",
-                "reduceOptions": {
-                    "calcs": [
-                        "lastNotNull"
-                    ],
-                    "fields": "",
-                    "values": false
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
                 },
-                "showThresholdLabels": false,
-                "showThresholdMarkers": true
+                "tooltip": {
+                    "mode": "single",
+                    "sort": "none"
+                }
             },
-            "pluginVersion": "9.3.1",
             "targets": [
                 {
                     "datasource": {
@@ -481,14 +535,27 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_queue_size",
-                    "legendFormat": "Queue Size",
+                    "expr": "rate(firehose_processing_errors_total[5m])",
+                    "legendFormat": "Processing Errors",
                     "range": true,
                     "refId": "A"
                 }
             ],
-            "title": "Queue Size",
-            "type": "gauge"
+            "title": "Processing Error Rate",
+            "type": "timeseries"
+        },
+        {
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 18
+            },
+            "id": 102,
+            "panels": [],
+            "title": "Notification Delivery",
+            "type": "row"
         },
         {
             "datasource": {
@@ -552,9 +619,9 @@
                 "h": 8,
                 "w": 12,
                 "x": 0,
-                "y": 16
+                "y": 19
             },
-            "id": 6,
+            "id": 4,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -574,8 +641,8 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_total_subscriptions",
-                    "legendFormat": "Total Subscriptions",
+                    "expr": "rate(firehose_notifications_sent_total[5m])",
+                    "legendFormat": "Notifications Sent",
                     "range": true,
                     "refId": "A"
                 },
@@ -585,8 +652,8 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_active_subscriptions",
-                    "legendFormat": "Active Subscriptions",
+                    "expr": "rate(firehose_notification_errors_total[5m])",
+                    "legendFormat": "Notification Errors",
                     "range": true,
                     "refId": "B"
                 },
@@ -596,24 +663,13 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_users_with_multiple_devices",
-                    "legendFormat": "Users with Multiple Devices",
+                    "expr": "rate(firehose_rate_limited_notifications_total[5m])",
+                    "legendFormat": "Rate Limited",
                     "range": true,
                     "refId": "C"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "firehose_devices_with_multiple_users",
-                    "legendFormat": "Devices with Multiple Users",
-                    "range": true,
-                    "refId": "D"
                 }
             ],
-            "title": "Subscription Metrics",
+            "title": "Notification Rate (per second)",
             "type": "timeseries"
         },
         {
@@ -678,9 +734,9 @@
                 "h": 8,
                 "w": 12,
                 "x": 12,
-                "y": 16
+                "y": 19
             },
-            "id": 7,
+            "id": 11,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -700,8 +756,114 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "rate(firehose_message_processing_seconds_sum[1m]) / rate(firehose_message_processing_seconds_count[1m])",
-                    "legendFormat": "Message Processing Time",
+                    "expr": "rate(firehose_notification_preparation_seconds_sum[1m]) / rate(firehose_notification_preparation_seconds_count[1m])",
+                    "legendFormat": "Avg. Notification Preparation Time",
+                    "range": true,
+                    "refId": "A"
+                }
+            ],
+            "title": "Notification Preparation Time",
+            "type": "timeseries"
+        },
+        {
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 27
+            },
+            "id": 103,
+            "panels": [],
+            "title": "User Subscriptions",
+            "type": "row"
+        },
+        {
+            "datasource": {
+                "type": "prometheus",
+                "uid": "PBFA97CFB590B2093"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "custom": {
+                        "axisCenteredZero": false,
+                        "axisColorMode": "text",
+                        "axisLabel": "",
+                        "axisPlacement": "auto",
+                        "barAlignment": 0,
+                        "drawStyle": "line",
+                        "fillOpacity": 20,
+                        "gradientMode": "none",
+                        "hideFrom": {
+                            "legend": false,
+                            "tooltip": false,
+                            "viz": false
+                        },
+                        "lineInterpolation": "smooth",
+                        "lineWidth": 2,
+                        "pointSize": 5,
+                        "scaleDistribution": {
+                            "type": "linear"
+                        },
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "group": "A",
+                            "mode": "none"
+                        },
+                        "thresholdsStyle": {
+                            "mode": "off"
+                        }
+                    },
+                    "mappings": [],
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "red",
+                                "value": 80
+                            }
+                        ]
+                    },
+                    "unit": "none"
+                },
+                "overrides": []
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 24,
+                "x": 0,
+                "y": 28
+            },
+            "id": 6,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "single",
+                    "sort": "none"
+                }
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "PBFA97CFB590B2093"
+                    },
+                    "editorMode": "code",
+                    "expr": "firehose_total_subscriptions",
+                    "legendFormat": "Total Subscriptions",
                     "range": true,
                     "refId": "A"
                 },
@@ -711,14 +873,49 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "rate(firehose_notification_preparation_seconds_sum[1m]) / rate(firehose_notification_preparation_seconds_count[1m])",
-                    "legendFormat": "Notification Preparation Time",
+                    "expr": "firehose_active_subscriptions",
+                    "legendFormat": "Active Subscriptions",
                     "range": true,
                     "refId": "B"
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "PBFA97CFB590B2093"
+                    },
+                    "editorMode": "code",
+                    "expr": "firehose_users_with_multiple_devices",
+                    "legendFormat": "Users with Multiple Devices",
+                    "range": true,
+                    "refId": "C"
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "PBFA97CFB590B2093"
+                    },
+                    "editorMode": "code",
+                    "expr": "firehose_devices_with_multiple_users",
+                    "legendFormat": "Devices with Multiple Users",
+                    "range": true,
+                    "refId": "D"
                 }
             ],
-            "title": "Processing Time",
+            "title": "Subscription Metrics",
             "type": "timeseries"
+        },
+        {
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 36
+            },
+            "id": 104,
+            "panels": [],
+            "title": "API Performance",
+            "type": "row"
         },
         {
             "datasource": {
@@ -780,9 +977,9 @@
             },
             "gridPos": {
                 "h": 8,
-                "w": 12,
+                "w": 8,
                 "x": 0,
-                "y": 24
+                "y": 37
             },
             "id": 8,
             "options": {
@@ -804,32 +1001,10 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "rate(firehose_api_requests_total{endpoint=\"get_profile\"}[1m])",
-                    "legendFormat": "Profile API Requests",
+                    "expr": "sum(rate(firehose_api_requests_total[5m])) by (endpoint)",
+                    "legendFormat": "{{endpoint}}",
                     "range": true,
                     "refId": "A"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "rate(firehose_api_requests_total{endpoint=\"resolve_handle\"}[1m])",
-                    "legendFormat": "Resolve Handle Requests",
-                    "range": true,
-                    "refId": "B"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "rate(firehose_api_requests_total{endpoint=\"onesignal_send_notification\"}[1m])",
-                    "legendFormat": "OneSignal Requests",
-                    "range": true,
-                    "refId": "C"
                 }
             ],
             "title": "API Request Rate",
@@ -895,9 +1070,9 @@
             },
             "gridPos": {
                 "h": 8,
-                "w": 12,
-                "x": 12,
-                "y": 24
+                "w": 8,
+                "x": 8,
+                "y": 37
             },
             "id": 9,
             "options": {
@@ -919,35 +1094,13 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "rate(firehose_api_request_seconds_sum{endpoint=\"get_profile\"}[1m]) / rate(firehose_api_request_seconds_count{endpoint=\"get_profile\"}[1m])",
-                    "legendFormat": "Profile API Response Time",
+                    "expr": "sum(rate(firehose_api_request_seconds_sum[5m])) by (endpoint) / sum(rate(firehose_api_request_seconds_count[5m])) by (endpoint)",
+                    "legendFormat": "{{endpoint}}",
                     "range": true,
                     "refId": "A"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "rate(firehose_api_request_seconds_sum{endpoint=\"resolve_handle\"}[1m]) / rate(firehose_api_request_seconds_count{endpoint=\"resolve_handle\"}[1m])",
-                    "legendFormat": "Resolve Handle Response Time",
-                    "range": true,
-                    "refId": "B"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "rate(firehose_api_request_seconds_sum{endpoint=\"onesignal_send_notification\"}[1m]) / rate(firehose_api_request_seconds_count{endpoint=\"onesignal_send_notification\"}[1m])",
-                    "legendFormat": "OneSignal Response Time",
-                    "range": true,
-                    "refId": "C"
                 }
             ],
-            "title": "API Response Time",
+            "title": "API Response Time (avg)",
             "type": "timeseries"
         },
         {
@@ -960,61 +1113,18 @@
                     "color": {
                         "mode": "palette-classic"
                     },
-                    "custom": {
-                        "axisCenteredZero": false,
-                        "axisColorMode": "text",
-                        "axisLabel": "",
-                        "axisPlacement": "auto",
-                        "barAlignment": 0,
-                        "drawStyle": "line",
-                        "fillOpacity": 20,
-                        "gradientMode": "none",
-                        "hideFrom": {
-                            "legend": false,
-                            "tooltip": false,
-                            "viz": false
-                        },
-                        "lineInterpolation": "smooth",
-                        "lineWidth": 2,
-                        "pointSize": 5,
-                        "scaleDistribution": {
-                            "type": "linear"
-                        },
-                        "showPoints": "auto",
-                        "spanNulls": false,
-                        "stacking": {
-                            "group": "A",
-                            "mode": "none"
-                        },
-                        "thresholdsStyle": {
-                            "mode": "off"
-                        }
-                    },
                     "mappings": [],
-                    "thresholds": {
-                        "mode": "absolute",
-                        "steps": [
-                            {
-                                "color": "green",
-                                "value": null
-                            },
-                            {
-                                "color": "red",
-                                "value": 80
-                            }
-                        ]
-                    },
                     "unit": "none"
                 },
                 "overrides": []
             },
             "gridPos": {
                 "h": 8,
-                "w": 24,
-                "x": 0,
-                "y": 32
+                "w": 8,
+                "x": 16,
+                "y": 37
             },
-            "id": 10,
+            "id": 12,
             "options": {
                 "legend": {
                     "calcs": [],
@@ -1034,46 +1144,20 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "firehose_processing_errors_total",
-                    "legendFormat": "Processing Errors",
+                    "expr": "sum(rate(firehose_api_errors_total[5m])) by (endpoint)",
+                    "legendFormat": "{{endpoint}}",
                     "range": true,
                     "refId": "A"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "firehose_notification_errors_total",
-                    "legendFormat": "Notification Errors",
-                    "range": true,
-                    "refId": "B"
-                },
-                {
-                    "datasource": {
-                        "type": "prometheus",
-                        "uid": "PBFA97CFB590B2093"
-                    },
-                    "editorMode": "code",
-                    "expr": "firehose_api_errors_total",
-                    "legendFormat": "API Errors",
-                    "range": true,
-                    "refId": "C"
                 }
             ],
-            "title": "Error Metrics",
+            "title": "API Error Rate",
             "type": "timeseries"
         }
     ],
     "refresh": "5s",
     "schemaVersion": 37,
     "style": "dark",
-    "tags": [
-        "firehose",
-        "bluesky",
-        "notifications"
-    ],
+    "tags": [],
     "templating": {
         "list": []
     },
@@ -1083,8 +1167,8 @@
     },
     "timepicker": {},
     "timezone": "",
-    "title": "Bluesky Firehose Metrics",
-    "uid": "bluesky-firehose-metrics",
-    "version": 1,
+    "title": "Firehose Service - Enhanced",
+    "uid": "firehose-enhanced",
+    "version": 2,
     "weekStart": ""
 }
