@@ -138,7 +138,7 @@ def _is_mentioned(user_did, post_data):
         return False
 
 
-async def _validate_subscription(player_id: str, external_user_id: str = None) -> bool:
+async def _validate_subscription(player_id: str, external_user_id: Optional[str] = None) -> bool:
     """
     Validate that a subscription is still active and valid.
 
@@ -149,6 +149,10 @@ async def _validate_subscription(player_id: str, external_user_id: str = None) -
     Returns:
         bool: True if subscription is valid
     """
+    global onesignal_client
+    if onesignal_client is None:
+        return False
+        
     try:
         # Check device/subscription status in OneSignal
         response = await onesignal_client.view_device(player_id)
@@ -738,7 +742,10 @@ class FirehoseProcessor:
                             if op.cid is None:
                                 continue
                                 
-                            record = car.blocks.get(op.cid)                                
+                            record = car.blocks.get(op.cid)
+                            if record is None:
+                                continue
+                                
                             # Parse record
                             uri = None
                             record_type = record.get('$type')
@@ -803,15 +810,11 @@ class FirehoseProcessor:
                 print(f"Attempting to connect to firehose: {self.service_url} (Timeout: 30s)")
                 # Use original callbacks now
                 await self.client.start(on_message_callback, on_error_callback)
-                print("Firehose connection closed normally.")
-                break  # Exit loop if start returns normally
+                print("Firehose connection closed, attempting to reconnect...")
+                await asyncio.sleep(self.connection_retry_delay)  # Wait before reconnecting
             except Exception as e:
                 print(f"Connection error: {e}")
                 await asyncio.sleep(self.connection_retry_delay)
-            else:
-                # If start() returns without exception (e.g., graceful shutdown), break the loop
-                print("Exiting firehose processing loop.")
-                break
 
     async def handle_record(self, uri: AtUri, record: dict, actor_did: AtUri):
         """Handle a record from the firehose with optimized processing."""
@@ -1047,6 +1050,8 @@ class FirehoseProcessor:
         Returns:
             dict: The profile information or empty defaults if not found
         """
+        global atproto_client
+        
         default_profile = {
             'handle': '',
             'displayName': '',
@@ -1071,6 +1076,13 @@ class FirehoseProcessor:
                     is_did = did.startswith('did:')
                     
                     if is_did:
+                        # Check if atproto client is available
+                        if atproto_client is None:
+                            return default_profile
+                        
+                        # Capture client reference for lambda
+                        client = atproto_client
+                        
                         # Record API request
                         metrics.record_api_request("get_profile")
                         
@@ -1078,7 +1090,7 @@ class FirehoseProcessor:
                         with metrics.time_api_request("get_profile"):
                             raw_profile_response = await loop.run_in_executor(
                                 None,
-                                lambda: atproto_client.app.bsky.actor.get_profile({'actor': did})
+                                lambda: client.app.bsky.actor.get_profile({'actor': did})
                             )
                         
                         # Convert profile response to dictionary
@@ -1095,6 +1107,13 @@ class FirehoseProcessor:
                             await self._update_profile_cache(did, profile_info)
                             return profile_info
                     else:
+                        # Check if atproto client is available
+                        if atproto_client is None:
+                            return default_profile
+                        
+                        # Capture client reference for lambda
+                        client = atproto_client
+                        
                         # Record API request
                         metrics.record_api_request("resolve_handle")
                         
@@ -1102,19 +1121,26 @@ class FirehoseProcessor:
                         with metrics.time_api_request("resolve_handle"):
                             raw_response = await loop.run_in_executor(
                                 None, 
-                                lambda: atproto_client.com.atproto.identity.resolve_handle({'handle': did})
+                                lambda: client.com.atproto.identity.resolve_handle({'handle': did})
                             )
                         
                         # Convert response to dictionary
                         response = raw_response.__dict__ if hasattr(raw_response, '__dict__') else {}
                         
                         if response and 'did' in response:
+                            # Check if atproto client is still available
+                            if atproto_client is None:
+                                return default_profile
+                            
+                            # Capture client reference for lambda
+                            client = atproto_client
+                            
                             # Now get the profile using the resolved DID
                             metrics.record_api_request("get_profile")
                             with metrics.time_api_request("get_profile"):
                                 raw_profile_response = await loop.run_in_executor(
                                     None,
-                                    lambda: atproto_client.app.bsky.actor.get_profile({'actor': response['did']})
+                                    lambda: client.app.bsky.actor.get_profile({'actor': response['did']})
                                 )
                             
                             # Convert profile response to dictionary
@@ -1183,25 +1209,13 @@ class FirehoseProcessor:
             # Get the interaction message
             interaction_msg = self.interaction_types.get(record_type, 'interacted with your post')
             
+            # Fetch author info once
+            author_info = await self._get_author_info(actor_did, record)
+            
             # Create notification content based on interaction type
             text = record.get('text', '')
             if text:
                 text = text[:50] + "..." if len(text) > 50 else text
-            
-            # We'll no longer try to fetch profile info server-side
-            # Just use basic info that's always available
-            notification_title = f"New Bluesky notification"
-            
-            # Get simple URI parts
-            record_key = None
-            try:
-                # Try to extract the record key (rkey) from record if available
-                if 'uri' in record:
-                    uri_parts = record.get('uri', '').split('/')
-                    if len(uri_parts) > 3:
-                        record_key = uri_parts[-1]
-            except Exception:
-                pass
             
             # Process notifications in batches to avoid memory spikes
             batch_size = self.max_batch_size
@@ -1224,25 +1238,34 @@ class FirehoseProcessor:
                         # Create notification data with additional DID information
                         notification = {
                             'contents': {
-                                'en': f"Someone {interaction_msg}" + (f": {text}" if text else "")
+                                'en': f"{author_info.get('displayName') or author_info.get('handle')} {interaction_msg}"
                             },
                             'include_player_ids': [player_id],  # Send to just this player ID
                             'headings': {'en': 'New Bluesky Interaction'},
-                            'url': f"https://bsky.app/profile/{actor_did}/post/{record_key}" if record_key else "https://bsky.app",
                             'data': {
-                                'authorDid': actor_did,
-                                'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
                                 'cid': str(record.get('cid', '')),
                                 'uri': str(record.get('uri', '')),
+                                'type': record_type.split('.')[-1] if isinstance(record_type, str) else '',
+                                'author': {
+                                    'did': actor_did,
+                                    'handle': author_info.get('handle'),
+                                    'displayName': author_info.get('displayName'),
+                                    'avatarUrl': author_info.get('avatar')
+                                },
                                 'text': text,
-                                # Include all DIDs that should receive this notification
+                                'indexedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                                 'targetDids': dids_to_notify,
-                                # Which DID is the primary one for this notification
                                 'primaryTargetDid': primary_did
                             }
                         }
                         
                         try:
+                            # Check if client is initialized
+                            if onesignal_client is None:
+                                print(f"OneSignal client not initialized, skipping notification for {player_id}")
+                                metrics.record_notification_error()
+                                continue
+                                
                             # Time the API request
                             with metrics.time_api_request("onesignal_send_notification"):
                                 response = await onesignal_client.send_notification(notification)
@@ -1284,6 +1307,10 @@ class FirehoseProcessor:
             Tuple[List[Dict], bool]: List of subscriptions and whether there are more pages
         """
         try:
+            # Check if client is initialized
+            if onesignal_client is None:
+                return [], False
+                
             # Use the view_devices endpoint to get all subscriptions
             request_query = {
                 'limit': limit,
@@ -1592,18 +1619,26 @@ async def main():
         print(f"Error during delayed import/init: {e}")
         return # Stop execution if imports/init fail
     
-    # Start metrics server after initial print
+    # Start metrics server immediately after basic initialization
     try:
-        # metrics.start_server()
-        pass
+        metrics.start_server()
+        print("Metrics server started on port 9092")
     except Exception as e:
         print(f"Failed to start metrics server: {e}")
-        # Decide if you want to continue without metrics or exit
-        # return 
+        # Continue without metrics rather than exiting
+        pass
     
     # Create and initialize the processor
     processor = FirehoseProcessor()
+    
+    # Initialize basic metrics with default values so dashboard shows something
+    metrics.update_memory_metrics(50, 512)  # Default memory values
+    metrics.update_subscription_metrics(0, 0, 0, 0)  # Default subscription values
+    metrics.update_queue_size(0)  # Default queue size
+    
+    print("Starting processor initialization...")
     await processor.initialize()
+    print("Processor initialization completed")
     
     try:
         # Start processing the firehose
@@ -1618,7 +1653,5 @@ async def main():
         print("Firehose Notification Service stopped.")
 
 if __name__ == "__main__":
-    pass # No actions needed here anymore for module execution
-
-# Run the main async function
-asyncio.run(main())
+    # Run the main async function only when script is executed directly
+    asyncio.run(main())
