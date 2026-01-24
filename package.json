@@ -25,7 +25,7 @@
   },
   "devDependencies": {
     "canvas": "^3.1.0",
-    "electron": "^28.3.3",
+    "electron": "^35.7.5",
     "electron-builder": "^24.13.3",
     "node-fetch": "^2.7.0",
     "png-to-ico": "^2.1.8"
