@@ -18,7 +18,7 @@
     "postinstall": "electron-builder install-app-deps"
   },
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {
     "electron-is-dev": "^3.0.1",
     "python-shell": "^5.0.0"

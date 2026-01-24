@@ -4,11 +4,11 @@
 
 ### Initialization
 ```python
-processor = FirehoseProcessor(service_url="wss://bsky.network")
+processor = FirehoseProcessor(service_url="wss://bsky.social/xrpc")
 ```
 
 #### Parameters
-- `service_url` (str, optional): The Bluesky network service URL. Defaults to "wss://bsky.network"
+- `service_url` (str, optional): The Bluesky network service URL. Defaults to "wss://bsky.social/xrpc"
 
 ### User Subscription Methods
 
@@ -141,11 +141,19 @@ except Exception as e:
 
 ## Environment Variables
 
-Required environment variables:
+Required environment variables for production use:
 ```bash
-ONESIGNAL_REST_API_KEY=your_rest_api_key
-ONESIGNAL_APP_ID=your_app_id
+ONESIGNAL_REST_API_KEY=your_onesignal_rest_api_key
+ONESIGNAL_APP_ID=your_onesignal_app_id
 ```
+
+Optional environment variables:
+```bash
+# Enable dry-run mode (no actual notifications sent, useful for testing)
+FIREHOSE_DRY_RUN=1
+```
+
+**Note**: The `--dry-run` CLI flag can also be used to enable dry-run mode without setting environment variables.
 
 ## OneSignal Notification Format
 

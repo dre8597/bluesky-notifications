@@ -80,7 +80,7 @@ The dashboard can be customized through the Grafana UI:
 
 ## Troubleshooting
 
-- If metrics aren't showing up, check that the Flask server is running on port 9090
+- If metrics aren't showing up, check that the Prometheus metrics endpoint is running on port 9092 (default)
 - Verify that Prometheus can reach your application (check the prometheus.yml configuration)
 - Check the logs of both the Firehose service and Prometheus for any errors
 
