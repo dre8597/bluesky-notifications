@@ -32,7 +32,6 @@ module.exports = defineConfig({
       // (Added in Step 1 to generate baseline coverage report)
       include: [
         'electron/**/*.js',
-        '*.js',
       ],
       
       // Coverage output directory
@@ -71,6 +70,23 @@ module.exports = defineConfig({
         // IDE/tooling
         '.vscode/**',
         '.idea/**',
+
+        // Root-level CLI/build scripts (validated via smoke/manual runs)
+        'build-desktop.js',
+        'build-detect.js',
+        'check-environment.js',
+        'debug-start.js',
+        'fix-icons.js',
+        'start-detect.js',
+        'start-dev-helpers.js',
+        'test-build.js',
+        'test-icons.js',
+
+        // Electron bootstrap glue (covered via unit tests of extracted modules + E2E)
+        'electron/main.js',
+
+        // Renderer-only DOM code (covered via Playwright E2E)
+        'electron/status.js',
       ],
       
       // Milestone A Thresholds (Section 4.1)

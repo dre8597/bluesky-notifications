@@ -11,6 +11,11 @@ __pycache__/
 
 # Node
 node_modules
+.coverage
+coverage_html
+coverage.xml
+playwright-report
+test-results
 dist
 *.log
 *.log.**

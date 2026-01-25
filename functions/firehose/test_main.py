@@ -1109,6 +1109,52 @@ class TestInitializeAndMemoryChecks(unittest.IsolatedAsyncioTestCase):
             mock_cleanup.assert_awaited()
 
 
+class TestFirehoseStartLoop(unittest.IsolatedAsyncioTestCase):
+    async def asyncTearDown(self):
+        firehose_main.DRY_RUN = False
+        firehose_main.onesignal_client = None
+
+    async def test_start_reconnects_when_client_start_returns(self):
+        p = firehose_main.FirehoseProcessor()
+        p.connection_retry_delay = 0
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+
+            async def start(self, on_message, on_error):
+                self.calls += 1
+                # simulate immediate close of connection
+                return None
+
+        p.client = FakeClient()
+
+        sleep = AsyncMock()
+        await p.start(max_loops=2, sleep=sleep)
+
+        self.assertEqual(p.client.calls, 2)
+        # reconnect delay should have been awaited at least once
+        sleep.assert_awaited()
+
+    async def test_start_handles_exception_and_retries(self):
+        p = firehose_main.FirehoseProcessor()
+        p.connection_retry_delay = 0
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+
+            async def start(self, on_message, on_error):
+                self.calls += 1
+                raise RuntimeError('connect-fail')
+
+        p.client = FakeClient()
+        sleep = AsyncMock()
+        await p.start(max_loops=2, sleep=sleep)
+        self.assertEqual(p.client.calls, 2)
+        sleep.assert_awaited()
+
+
 class TestNotificationAndProfileApi(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         firehose_main.DRY_RUN = False
