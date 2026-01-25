@@ -1,8 +1,10 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, Tray, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn, exec } = require('child_process');
+const { spawn, exec: execCallback } = require('child_process');
 const { execSync } = require('child_process');
+const { exec: execPromise } = require('child_process').promises;
+const exec = execCallback; // For backward compatibility with existing callback-based code
 const os = require('os');
 
 // Refactored testable modules
@@ -93,12 +95,12 @@ function getProjectRoot() {
 }
 
 // Set up the environment for Python execution (delegates to DI-friendly helper)
-function setupPythonEnvironment() {
+async function setupPythonEnvironment() {
   if (!projectRoot) {
     projectRoot = getProjectRoot();
   }
 
-  const envResult = setupPythonEnvironmentPure({
+  const envResult = await setupPythonEnvironmentPure({
     projectRoot,
     isDev,
     platform: process.platform,
@@ -106,7 +108,7 @@ function setupPythonEnvironment() {
     resourcesPath: process.resourcesPath,
     fs,
     path,
-    execSync,
+    exec: execPromise,
     env: process.env,
     log: console
   });
@@ -132,7 +134,7 @@ async function checkDocker() {
   
   // First check Python
   try {
-    const env = setupPythonEnvironment();
+    const env = await setupPythonEnvironment();
     
     const pythonPathFile = path.join(projectRoot, '..', '.python-path');
     let pythonToCheck = env.pythonPath;
@@ -456,7 +458,7 @@ function processJsonMessage(jsonMessage) {
 
 // New function to start backend
 async function startBackend() {
-  const env = setupPythonEnvironment();
+  const env = await setupPythonEnvironment();
   console.log(`Starting backend with Python at: ${env.pythonPath}`);
   
   // Check if Docker is installed

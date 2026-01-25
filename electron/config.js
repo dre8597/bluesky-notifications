@@ -3,8 +3,9 @@
 /**
  * Resolve Python executable + start.py path.
  * Returns data only; callers decide how to display errors.
+ * @async
  */
-function setupPythonEnvironment({
+async function setupPythonEnvironment({
   projectRoot,
   isDev,
   platform,
@@ -12,7 +13,7 @@ function setupPythonEnvironment({
   resourcesPath,
   fs,
   path,
-  execSync,
+  exec,
   env,
   log = console
 } = {}) {
@@ -21,6 +22,9 @@ function setupPythonEnvironment({
   }
   if (!fs || !path) {
     throw new Error('setupPythonEnvironment: fs and path are required');
+  }
+  if (!exec) {
+    throw new Error('setupPythonEnvironment: exec is required');
   }
 
   const errors = [];
@@ -47,7 +51,7 @@ function setupPythonEnvironment({
       if (isDev) {
         if (platform === 'darwin') {
           try {
-            execSync?.('which python3', { stdio: 'pipe' });
+            await exec('which python3', { stdio: 'pipe' });
             pythonExecutable = 'python3';
             log?.log?.('Found python3 on macOS, using it as default');
           } catch (error) {
@@ -65,7 +69,7 @@ function setupPythonEnvironment({
         } else {
           if (platform === 'darwin') {
             try {
-              execSync?.('which python3', { stdio: 'pipe' });
+              await exec('which python3', { stdio: 'pipe' });
               pythonExecutable = 'python3';
             } catch (error) {
               pythonExecutable = 'python3';

@@ -13,12 +13,13 @@ describe('electron/config setupPythonEnvironment()', () => {
     };
   }
 
-  it('throws if required params missing', () => {
-    expect(() => setupPythonEnvironment()).toThrow(/projectRoot is required/i);
-    expect(() => setupPythonEnvironment({ projectRoot: '/x' })).toThrow(/fs and path are required/i);
+  it('throws if required params missing', async () => {
+    await expect(setupPythonEnvironment()).rejects.toThrow(/projectRoot is required/i);
+    await expect(setupPythonEnvironment({ projectRoot: '/x' })).rejects.toThrow(/fs and path are required/i);
+    await expect(setupPythonEnvironment({ projectRoot: '/x', fs: {}, path: {} })).rejects.toThrow(/exec is required/i);
   });
 
-  it('uses .python-path contents when present', () => {
+  it('uses .python-path contents when present', async () => {
     const path = require('path');
     const projectRoot = '/repo';
     const pythonPathFile = path.join(projectRoot, '.python-path');
@@ -33,7 +34,7 @@ describe('electron/config setupPythonEnvironment()', () => {
       }
     });
 
-    const result = setupPythonEnvironment({
+    const result = await setupPythonEnvironment({
       projectRoot,
       isDev: false,
       platform: 'darwin',
@@ -41,7 +42,7 @@ describe('electron/config setupPythonEnvironment()', () => {
       resourcesPath: '/resources',
       fs,
       path,
-      execSync: vi.fn(),
+      exec: vi.fn().mockResolvedValue({ stdout: '', stderr: '' }),
       env: { FIREHOSE_DRY_RUN: '1' },
       log: { log: vi.fn(), warn: vi.fn() }
     });
@@ -51,7 +52,7 @@ describe('electron/config setupPythonEnvironment()', () => {
     expect(result.errors).toEqual([]);
   });
 
-  it('in dev mode, uses appPath/resources/start.py as primary and falls back to appPath/start.py', () => {
+  it('in dev mode, uses appPath/resources/start.py as primary and falls back to appPath/start.py', async () => {
     const path = require('path');
     const projectRoot = '/repo';
     const appPath = '/repo';
@@ -66,7 +67,7 @@ describe('electron/config setupPythonEnvironment()', () => {
       }
     });
 
-    const result = setupPythonEnvironment({
+    const result = await setupPythonEnvironment({
       projectRoot,
       isDev: true,
       platform: 'darwin',
@@ -74,7 +75,7 @@ describe('electron/config setupPythonEnvironment()', () => {
       resourcesPath: null,
       fs,
       path,
-      execSync: vi.fn(() => 'python3'),
+      exec: vi.fn().mockResolvedValue({ stdout: 'python3', stderr: '' }),
       env: {},
       log: { log: vi.fn(), warn: vi.fn() }
     });
@@ -83,11 +84,11 @@ describe('electron/config setupPythonEnvironment()', () => {
     expect(result.errors).toEqual([]);
   });
 
-  it('reports error when start.py cannot be found anywhere', () => {
+  it('reports error when start.py cannot be found anywhere', async () => {
     const path = require('path');
     const fs = makeFs({ existsMap: {} });
 
-    const result = setupPythonEnvironment({
+    const result = await setupPythonEnvironment({
       projectRoot: '/repo',
       isDev: false,
       platform: 'win32',
@@ -95,7 +96,7 @@ describe('electron/config setupPythonEnvironment()', () => {
       resourcesPath: '/resources',
       fs,
       path,
-      execSync: vi.fn(),
+      exec: vi.fn().mockResolvedValue({ stdout: '', stderr: '' }),
       env: {},
       log: { log: vi.fn(), warn: vi.fn() }
     });
