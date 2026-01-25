@@ -98,7 +98,11 @@ function createMainOrchestrator({
 
     // In Playwright E2E mode, avoid starting external dependencies (Python/Docker/Grafana).
     if (!isE2E) {
-      startBackend();
+      try {
+        await startBackend();
+      } catch (err) {
+        log?.error?.('Backend startup failed:', err);
+      }
     } else {
       log?.log?.('[E2E] Skipping backend startup (PLAYWRIGHT_E2E/E2E enabled)');
     }
@@ -114,9 +118,9 @@ function createMainOrchestrator({
 
     if (safePlatform !== 'darwin') {
       safeSetIsShuttingDown(true);
-      Promise.resolve(stopServices()).then(() => {
-        app.quit();
-      });
+      Promise.resolve(stopServices())
+        .catch(err => log?.error?.('Error stopping services:', err))
+        .finally(() => app.quit());
     }
   }
 
@@ -134,8 +138,17 @@ function createMainOrchestrator({
     if (!safeGetIsShuttingDown()) {
       event?.preventDefault?.();
       safeSetIsShuttingDown(true);
-      await stopServices();
-      app.quit();
+      try {
+        await stopServices();
+      } catch (err) {
+        log?.error?.('Error stopping services on before-quit:', err);
+      } finally {
+        try {
+          app.quit();
+        } catch (err) {
+          log?.error?.('app.quit failed on before-quit:', err);
+        }
+      }
     }
   }
 

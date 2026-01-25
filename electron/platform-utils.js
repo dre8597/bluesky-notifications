@@ -57,7 +57,41 @@ function resolveProjectRoot({
   join,
   log = console
 } = {}) {
-  const safeJoin = typeof join === 'function' ? join : (...parts) => parts.join('/');
+  const safeJoin =
+    typeof join === 'function'
+      ? join
+      : (...parts) => {
+          // Minimal join fallback that normalizes '.' and '..' segments.
+          const filtered = parts.filter((p) => typeof p === 'string' && p.length > 0);
+          if (filtered.length === 0) return '';
+
+          const raw = filtered.join('/');
+          const isPosixAbs = raw.startsWith('/');
+          const segments = raw.split(/[\\/]+/);
+
+          let prefix = '';
+          if (segments[0] && /^[A-Za-z]:$/.test(segments[0])) {
+            prefix = `${segments.shift()}/`;
+          }
+          if (isPosixAbs) {
+            prefix = `/${prefix}`;
+          }
+
+          const out = [];
+          for (const seg of segments) {
+            if (!seg || seg === '.') continue;
+            if (seg === '..') {
+              if (out.length > 0 && out[out.length - 1] !== '..') {
+                out.pop();
+              } else {
+                out.push('..');
+              }
+              continue;
+            }
+            out.push(seg);
+          }
+          return `${prefix}${out.join('/')}`;
+        };
   const safeExistsSync = typeof existsSync === 'function' ? existsSync : () => false;
 
   if (isDev) {
@@ -76,7 +110,10 @@ function resolveProjectRoot({
       resolved = safeJoin(appPath, 'resources');
       if (!safeExistsSync(resolved)) {
         // Fallback to app bundle Resources path.
-        resolved = safeJoin(exePath, '..', '..', 'Resources');
+        const safeExePath = exePath || process.execPath;
+        if (safeExePath) {
+          resolved = safeJoin(safeExePath, '..', '..', 'Resources');
+        }
       }
     }
   } else {

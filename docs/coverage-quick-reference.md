@@ -1,7 +1,7 @@
 # Coverage Policy Quick Reference
 
 **Source:** [testing-and-coverage.md](./testing-and-coverage.md)  
-**Last Updated:** 2026-01-24
+**Last Updated:** 2026-01-25
 
 ---
 
@@ -20,15 +20,16 @@ bun run test --coverage
 
 ### Python (coverage.py)
 ```bash
-coverage run -m unittest discover -s functions/firehose -p "test_*.py"
-coverage report --fail-under=80
+coverage run -m unittest discover && coverage report --fail-under=80
 ```
 
 | Milestone | Lines | Branches |
 |-----------|-------|----------|
 | A (Step 4) | N/A   | N/A      |
-| **B (Step 5)** | **≥80%** | ≥70% |
-| C (Step 6) | ≥80% | ≥70%     |
+| **B (Step 5)** | **≥80%** | (reported)* |
+| C (Step 6) | ≥80% | (reported)* |
+
+*\*Branch coverage is tracked for reporting but not enforced as a gating threshold in CI.*
 
 ---
 
@@ -116,7 +117,7 @@ These do **NOT** block PR merges:
 
 **Before submitting a PR that adds code:**
 - [ ] Run `bun run test --coverage` locally (JS)
-- [ ] Run `coverage run && coverage report` locally (Python)
+- [ ] Run `coverage run -m unittest discover && coverage report --fail-under=80` locally (Python)
 - [ ] If coverage drops: Add tests OR justify exclusion
 - [ ] If adding `istanbul ignore` / `pragma: no cover`: Include comment
 

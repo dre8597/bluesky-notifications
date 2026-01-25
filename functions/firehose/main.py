@@ -727,7 +727,19 @@ class FirehoseProcessor:
             if record_type == 'app.bsky.feed.post':
                 return AtUri.from_str(f'at://{commit.repo}/{op.path}')
 
-            if record_type in ('app.bsky.feed.like', 'app.bsky.feed.repost', 'app.bsky.graph.follow') and isinstance(record, dict):
+            if record_type == 'app.bsky.graph.follow' and isinstance(record, dict):
+                subject_data = record.get('subject')
+                if isinstance(subject_data, str):
+                    # For follow records, subject is a DID string (e.g., "did:plc:...")
+                    # We need to construct a valid AT-URI
+                    if subject_data.startswith('did:'):
+                        return AtUri.from_str(f'at://{subject_data}')
+                    else:
+                        return AtUri.from_str(subject_data)
+                if isinstance(subject_data, dict) and 'uri' in subject_data:
+                    return AtUri.from_str(subject_data['uri'])
+
+            if record_type in ('app.bsky.feed.like', 'app.bsky.feed.repost') and isinstance(record, dict):
                 subject_data = record.get('subject')
                 if isinstance(subject_data, str):
                     return AtUri.from_str(subject_data)
@@ -835,7 +847,7 @@ class FirehoseProcessor:
                 if not self._shutdown and (max_loops is None or loops < max_loops):
                     await sleep(self.connection_retry_delay)
 
-    async def handle_record(self, uri: AtUri, record: dict, actor_did: AtUri):
+    async def handle_record(self, uri: AtUri, record: dict, actor_did: str):
         """Handle a record from the firehose with optimized processing."""
         try:
             # Extract the record type and data

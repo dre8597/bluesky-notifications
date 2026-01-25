@@ -27,6 +27,13 @@ async function setupPythonEnvironment({
     throw new Error('setupPythonEnvironment: exec is required');
   }
 
+  if (typeof platform !== 'string' || platform.trim().length === 0) {
+    throw new Error('setupPythonEnvironment: platform is required');
+  }
+  if (typeof appPath !== 'string' || appPath.trim().length === 0) {
+    throw new Error('setupPythonEnvironment: appPath is required');
+  }
+
   const errors = [];
   const warnings = [];
 

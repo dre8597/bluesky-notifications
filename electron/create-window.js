@@ -56,47 +56,165 @@ function createMainWindow({
     mainWindow.show();
   });
 
+  const DASHBOARD_MAX_RETRIES = 3;
+  const DASHBOARD_RETRY_DELAY_MS = 2000;
+  const DASHBOARD_INITIAL_DELAY_MS = 1000;
+  let dashboardRetryCount = 0;
+  let dashboardRetryTimer = null;
+  let dashboardInitialTimer = null;
+  let dashboardLoadInFlight = false;
+
+  function clearDashboardTimers() {
+    if (dashboardRetryTimer) {
+      clearTimeout(dashboardRetryTimer);
+      dashboardRetryTimer = null;
+    }
+    if (dashboardInitialTimer) {
+      clearTimeout(dashboardInitialTimer);
+      dashboardInitialTimer = null;
+    }
+  }
+
+  function resetDashboardRetryState() {
+    clearDashboardTimers();
+    dashboardRetryCount = 0;
+    dashboardLoadInFlight = false;
+  }
+
+  function clearLoadInFlight() {
+    dashboardLoadInFlight = false;
+  }
+
+  function attemptLoadDashboard({ isRetry } = {}) {
+    if (!mainWindow) return;
+    if (!grafanaUrl) return;
+
+    if (dashboardLoadInFlight && !isRetry) {
+      return;
+    }
+    dashboardLoadInFlight = true;
+
+    const wc = mainWindow.webContents;
+    if (!wc) {
+      clearLoadInFlight();
+      return;
+    }
+
+    let settled = false;
+
+    const onFail = (_event, errorCode, errorDescription) => {
+      if (settled) return;
+      settled = true;
+      wc.removeListener('did-finish-load', onSuccess);
+      clearLoadInFlight();
+
+      if (dashboardRetryCount >= DASHBOARD_MAX_RETRIES) {
+        log?.warn?.(
+          `Failed to load Grafana dashboard after ${DASHBOARD_MAX_RETRIES} retries (last error: ${errorCode} ${errorDescription})`
+        );
+        return;
+      }
+
+      dashboardRetryCount += 1;
+
+      if (!dashboardRetryTimer) {
+        log?.log?.(
+          `Failed to load Grafana dashboard (attempt ${dashboardRetryCount}/${DASHBOARD_MAX_RETRIES}), retrying...`
+        );
+        dashboardRetryTimer = setTimeout(() => {
+          dashboardRetryTimer = null;
+          attemptLoadDashboard({ isRetry: true });
+        }, DASHBOARD_RETRY_DELAY_MS);
+      }
+    };
+
+    const onSuccess = () => {
+      if (settled) return;
+      settled = true;
+      wc.removeListener('did-fail-load', onFail);
+      resetDashboardRetryState();
+      clearLoadInFlight();
+      log?.log?.('Grafana dashboard loaded successfully');
+    };
+
+    wc.once('did-finish-load', onSuccess);
+    wc.once('did-fail-load', onFail);
+
+    Promise.resolve(mainWindow.loadURL(grafanaUrl)).catch((err) => {
+      onFail(null, -1, err?.message || String(err));
+    });
+  }
+
   function loadDashboard() {
     if (!mainWindow) return;
     if (!grafanaUrl) return;
 
+    // Cancel any pending retries from a prior load request.
+    clearDashboardTimers();
+
     log?.log?.('Loading Grafana dashboard URL...');
 
-    setTimeout(() => {
-      mainWindow.loadURL(grafanaUrl);
-
-      mainWindow.webContents.on('did-fail-load', () => {
-        log?.log?.('Failed to load Grafana dashboard, retrying...');
-        setTimeout(() => {
-          mainWindow.loadURL(grafanaUrl);
-        }, 2000);
-      });
-    }, 1000);
+    // Reset state for a fresh load attempt.
+    resetDashboardRetryState();
+    dashboardInitialTimer = setTimeout(() => {
+      dashboardInitialTimer = null;
+      attemptLoadDashboard({ isRetry: false });
+    }, DASHBOARD_INITIAL_DELAY_MS);
   }
 
   mainWindow.on('close', (event) => {
-    if (!safeGetIsShuttingDown()) {
-      event.preventDefault();
-      dialog
-        ?.showMessageBox?.({
-          type: 'question',
-          buttons: ['Yes', 'No', 'Minimize to Tray'],
-          defaultId: 2,
-          title: 'Confirm',
-          message: 'Do you want to quit?',
-          detail: 'This will also stop the backend services.'
-        })
-        .then((result) => {
-          if (result.response === 0) {
-            safeSetIsShuttingDown(true);
-            Promise.resolve(stopServices?.()).then(() => {
-              app?.quit?.();
-            });
-          } else if (result.response === 2) {
-            mainWindow.hide();
-          }
-        });
+    if (safeGetIsShuttingDown()) return;
+
+    const canShowDialog = dialog && typeof dialog.showMessageBox === 'function';
+    if (!canShowDialog) {
+      // If we cannot show a dialog, never preventDefault and never hang.
+      safeSetIsShuttingDown(true);
+      (async () => {
+        try {
+          await Promise.resolve(stopServices?.());
+        } catch (err) {
+          log?.error?.('Error stopping services on close:', err);
+        }
+        app?.quit?.();
+      })();
+      return;
     }
+
+    event.preventDefault();
+
+    dialog
+      .showMessageBox({
+        type: 'question',
+        buttons: ['Yes', 'No', 'Minimize to Tray'],
+        defaultId: 2,
+        title: 'Confirm',
+        message: 'Do you want to quit?',
+        detail: 'This will also stop the backend services.'
+      })
+      .then(async (result) => {
+        const response = result?.response;
+
+        if (response === 0) {
+          safeSetIsShuttingDown(true);
+          try {
+            await Promise.resolve(stopServices?.());
+          } catch (err) {
+            log?.error?.('Error stopping services on close confirmation:', err);
+          }
+          app?.quit?.();
+          return;
+        }
+
+        if (response === 2) {
+          mainWindow.hide();
+          return;
+        }
+
+        // Treat undefined/missing response and any other response as cancel/no-op.
+      })
+      .catch((err) => {
+        log?.error?.('Close confirmation dialog failed:', err);
+      });
   });
 
   // Application menu

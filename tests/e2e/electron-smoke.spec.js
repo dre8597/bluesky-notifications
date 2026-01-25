@@ -98,14 +98,16 @@ test.describe('Electron app smoke', () => {
       }
     });
 
-    const page = await electronApp.firstWindow();
-    await page.waitForLoadState('domcontentloaded');
+    try {
+      const page = await electronApp.firstWindow();
+      await page.waitForLoadState('domcontentloaded');
 
-    // Send quit, then wait for Electron to exit.
-    await page.evaluate(() => {
-      window.electron.send('app:quit');
-    });
-
-    await electronApp.close();
+      // Send quit, then wait for Electron to exit.
+      await page.evaluate(() => {
+        window.electron.send('app:quit');
+      });
+    } finally {
+      await electronApp.close();
+    }
   });
 });

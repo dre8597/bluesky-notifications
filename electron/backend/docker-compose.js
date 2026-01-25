@@ -35,7 +35,7 @@ function detectDockerComposeCommand({ execSync, env, log = console } = {}) {
     return { command: 'docker-compose', args: ['up', '-d'] };
   } catch (composeErr) {
     log?.warn?.(`Failed 'docker-compose --version': ${composeErr.message}`);
-    const pathUsed = env?.PATH || 'Not Set';
+    const pathUsed = env?.PATH ?? process.env.PATH ?? 'Not Set';
     throw new Error(
       `Could not find a working Docker Compose command (docker compose or docker-compose) using system PATH: ${pathUsed}\n\nUnderlying error for 'docker-compose': ${composeErr.message}`
     );
@@ -111,7 +111,7 @@ async function detectDockerComposeCommandAsync({ spawn, env, log = console } = {
   } catch (composeErr) {
     const errMsg = composeErr?.message || String(composeErr);
     log?.warn?.(`Failed 'docker-compose --version': ${errMsg}`);
-    const pathUsed = env?.PATH || 'Not Set';
+    const pathUsed = env?.PATH ?? process.env.PATH ?? 'Not Set';
     throw new Error(
       `Could not find a working Docker Compose command (docker compose or docker-compose) using system PATH: ${pathUsed}\n\nUnderlying error for 'docker-compose': ${errMsg}`
     );

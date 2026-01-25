@@ -1,7 +1,7 @@
 # Testing and Coverage Policy
 
 **Version:** 1.0  
-**Last Updated:** 2026-01-24  
+**Last Updated:** 2026-01-25  
 **Status:** Active
 
 ---
@@ -210,8 +210,7 @@ npm run test:coverage  # or: bun run test:coverage
 
 **Test Command:**
 ```bash
-python -m coverage run -m functions.firehose.test_main
-python -m coverage report -m
+coverage run -m unittest discover && coverage report --fail-under=80
 ```
 
 **Overall Coverage:**
@@ -276,7 +275,7 @@ Based on the baseline assessment, the following thresholds are **realistic and a
 | Metric      | Target | Rationale                                                    |
 |-------------|--------|--------------------------------------------------------------|
 | Lines       | 80%    | Focus on core firehose logic and start.py orchestration     |
-| Branches    | 70%    | Best-effort (Python branching simpler in this codebase)     |
+| Branches    | (reported)* | Tracked for metrics, not enforced as a gate            |
 
 **Per-File Target Thresholds:**
 
@@ -284,7 +283,7 @@ Based on the baseline assessment, the following thresholds are **realistic and a
 |------------------------------------|--------------|-----------------|-------------------------------------------|
 | `functions/firehose/main.py`       | ≥ 80%        | ≥ 70%           | Core business logic, high priority        |
 | `functions/firehose/metrics.py`    | ≥ 85%        | ≥ 75%           | Currently 47%, need more aggregation tests|
-| `start.py`                         | ≥ 75%        | ≥ 65%           | Orchestration, some platform branches     |
+| `start.py`                         | ≥ 75%        | (reported)*     | Orchestration, some platform branches     |
 
 ---
 
@@ -315,7 +314,7 @@ Coverage requirements **ratchet up** over time. Each milestone locks in a minimu
 | JavaScript | Branches     | ≥ 75%     | No change                                 |
 | JavaScript | Preload      | ≥ 95%     | No change                                 |
 | Python     | Lines        | ≥ 80%     | Overall in-repo code (excluding venv/)    |
-| Python     | Branches     | ≥ 70%     | Best-effort (Python branching is simpler) |
+| Python     | Branches     | (reported)* | Tracked for metrics, not enforced as a gate |
 
 **Enforcement:**
 - JS: Unchanged from Milestone A
@@ -331,7 +330,7 @@ Coverage requirements **ratchet up** over time. Each milestone locks in a minimu
 | JavaScript | Branches     | ≥ 80%     | **Increased** from 75%                    |
 | JavaScript | Preload      | ≥ 95%     | Maintained                                |
 | Python     | Lines        | ≥ 80%     | Maintained                                |
-| Python     | Branches     | ≥ 70%     | Maintained                                |
+| Python     | Branches     | (reported)* | Maintained (not enforced)                  |
 
 **Enforcement:**
 - GitHub Actions workflow `.github/workflows/pr-checks.yml`:
@@ -377,21 +376,18 @@ export default {
       branches: 75,      // Milestone A/B: 75%, Milestone C: 80%
       functions: 70,     // Not enforced, informational only
       statements: 80,    // Tracks with lines, not separately enforced
-      // Per-file overrides
-      perFile: true,
+      // Thresholds are global; per-file enforcement requires separate custom check.
+      perFile: false,
       thresholdAutoUpdate: false,
-      '**\/preload.js': {
-        branches: 95,    // Critical security surface
-      },
     },
   },
 };
 ```
 
 **How Thresholds Are Computed:**
-- **Overall Thresholds:** Aggregate across all non-excluded files
-- **Per-File Thresholds:** Enforced individually (e.g., `preload.js` must have ≥95% branches)
-- **Failure Behavior:** If ANY threshold is not met, `vitest --coverage` exits with code 1
+- **Overall Thresholds:** Aggregate across all non-excluded files.
+- **Enforcement:** Future per-file thresholds (e.g., `preload.js` ≥95%) require a separate custom check or Vitest plugin as thresholds are currently global.
+- **Failure Behavior:** If ANY threshold is not met, `vitest --coverage` exits with code 1.
 
 ### 5.2 Python Coverage
 
@@ -467,8 +463,7 @@ python -m unittest discover -s functions/firehose -p "test_*.py"
 
 **Run Python tests with coverage:**
 ```bash
-python -m coverage run -m unittest discover -s functions/firehose -p "test_*.py"
-python -m coverage report --show-missing
+coverage run -m unittest discover && coverage report --fail-under=80
 ```
 
 **Generate HTML coverage report:**

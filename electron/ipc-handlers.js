@@ -22,12 +22,12 @@ function createIpcHandlers({
   const safeSetIsShuttingDown = typeof setIsShuttingDown === 'function' ? setIsShuttingDown : () => {};
 
   return {
-    'open-external': (_event, url) => {
+    'open-external': async (_event, url) => {
       try {
         if (typeof url !== 'string' || url.length === 0) return;
         // Very light validation: only allow http(s).
         if (!/^https?:\/\//i.test(url)) return;
-        shell?.openExternal?.(url);
+        await shell?.openExternal?.(url);
       } catch (err) {
         log?.error?.('open-external handler failed:', err);
       }

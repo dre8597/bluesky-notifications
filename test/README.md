@@ -91,7 +91,7 @@ Running `npm run test:coverage` generates:
 
 ### Tests not running?
 - Ensure you've run `npm install` to install dependencies
-- Check that Node.js version is compatible (Node 16+)
+- Check that Node.js version is compatible (Node 20 LTS (20+))
 
 ### Coverage not showing?
 - Verify files are being imported by tests (coverage only reports on imported files)

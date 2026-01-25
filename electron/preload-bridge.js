@@ -1,6 +1,6 @@
 'use strict';
 
-const VALID_SEND_CHANNELS = ['app:restart', 'app:reload', 'app:quit'];
+const VALID_SEND_CHANNELS = ['app:restart', 'app:reload', 'app:quit', 'open-external'];
 const VALID_RECEIVE_CHANNELS = ['app:status', 'app:ready', 'service:status', 'app:error'];
 
 /**
@@ -12,7 +12,7 @@ function createPreloadApi({ ipcRenderer } = {}) {
     throw new Error('createPreloadApi: ipcRenderer is required');
   }
 
-  return {
+  const api = {
     // Send messages to main process
     send: (channel, data) => {
       if (VALID_SEND_CHANNELS.includes(channel)) {
@@ -20,19 +20,37 @@ function createPreloadApi({ ipcRenderer } = {}) {
       }
     },
 
-    // Receive messages from main process
+    /**
+     * Receive messages from main process.
+     * @param {string} channel - The IPC channel to listen on
+     * @param {Function} func - Callback to invoke when message received
+     * @returns {Function|undefined} Unsubscribe function to remove listener, or undefined if channel invalid
+     */
     receive: (channel, func) => {
       if (VALID_RECEIVE_CHANNELS.includes(channel)) {
         // Deliberately strip event as it includes `sender`
-        ipcRenderer.on(channel, (_event, ...args) => func(...args));
+        const wrapped = (_event, ...args) => func(...args);
+        let isSubscribed = true;
+        
+        ipcRenderer.on(channel, wrapped);
+        
+        // Return idempotent unsubscribe function
+        return () => {
+          if (isSubscribed) {
+            ipcRenderer.removeListener(channel, wrapped);
+            isSubscribed = false;
+          }
+        };
       }
     },
 
     // Open links in browser
     openExternal: (url) => {
-      ipcRenderer.send('open-external', url);
+      api.send('open-external', url);
     }
   };
+
+  return api;
 }
 
 /**
