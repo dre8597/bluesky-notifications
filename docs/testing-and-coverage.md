@@ -210,7 +210,7 @@ npm run test:coverage  # or: bun run test:coverage
 
 **Test Command:**
 ```bash
-coverage run -m unittest discover && coverage report --fail-under=80
+coverage run -m unittest discover -s functions/firehose -p "test_*.py" && coverage report --fail-under=80
 ```
 
 **Overall Coverage:**
@@ -504,7 +504,7 @@ This will run JS coverage tests AND Python coverage tests in sequence, enforcing
 - ✅ **Python Unit Tests** (`python -m unittest discover -s functions/firehose -p "test_*.py"`)
   - Hermetic, no OneSignal/network required
   - Covers: `start.py` pure functions, `functions/firehose/` logic
-  - Enforces: Coverage thresholds (80% lines)
+  - Enforces: Coverage thresholds (80% lines): `coverage run -m unittest discover -s functions/firehose -p "test_*.py" && coverage report --fail-under=80`
 
 - ✅ **Linting/Type Checking**
   - ESLint (if configured)

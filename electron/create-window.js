@@ -86,7 +86,10 @@ function createMainWindow({
   }
 
   function attemptLoadDashboard({ isRetry } = {}) {
-    if (!mainWindow) return;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      clearLoadInFlight();
+      return;
+    }
     if (!grafanaUrl) return;
 
     if (dashboardLoadInFlight && !isRetry) {
