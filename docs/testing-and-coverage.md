@@ -108,7 +108,6 @@ coverage/              # Coverage report output directory
 venv/                  # Checked-in virtual environment (legacy artifact)
 __pycache__/           # Python bytecode cache
 *.pyc, *.pyo, *.pyd    # Compiled Python files
-.pytest_cache/         # Pytest cache
 .mypy_cache/           # Type checker cache
 ```
 
@@ -337,7 +336,7 @@ Coverage requirements **ratchet up** over time. Each milestone locks in a minimu
 **Enforcement:**
 - GitHub Actions workflow `.github/workflows/pr-checks.yml`:
   - `bun run test --coverage` fails if JS thresholds not met
-  - `coverage run -m pytest && coverage report --fail-under=80` fails if Python thresholds not met
+  - `coverage run -m unittest discover -s functions/firehose -p "test_*.py" && coverage report --fail-under=80` fails if Python thresholds not met
 - **Blocking:** PR cannot merge until coverage gates pass
 
 ### Future Milestones (Post-Step 6)
