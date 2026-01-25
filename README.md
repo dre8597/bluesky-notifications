@@ -113,7 +113,13 @@ If you prefer to set up components manually:
    Create a `.env` file with the following variables:
 
    ```
-   ONESIGNAL_REST_API_KEY=your_onesignal_api_key
+   ONESIGNAL_REST_API_KEY=your_onesignal_rest_api_key
+   ONESIGNAL_APP_ID=your_onesignal_app_id
+   ```
+   
+   Optional: Enable dry-run mode for testing without OneSignal:
+   ```
+   FIREHOSE_DRY_RUN=1
    ```
 
 3. **Start Prometheus and Grafana**:
@@ -125,7 +131,14 @@ If you prefer to set up components manually:
 4. **Start the Firehose service**:
 
    ```bash
+   # Standard mode (requires OneSignal configuration)
    python -m functions.firehose.main
+   
+   # Dry-run mode (testing without sending notifications)
+   python -m functions.firehose.main --dry-run
+   
+   # Override OneSignal App ID via command line
+   python -m functions.firehose.main --onesignal-app-id YOUR_APP_ID
    ```
 
 5. **Access the Dashboard**:
@@ -210,7 +223,7 @@ If you encounter issues with the desktop application:
 2. **Services don't start**:
    - Check Docker Desktop settings
    - Verify network connectivity
-   - Check for port conflicts on 3000 (Grafana) and 9090 (Prometheus)
+   - Check for port conflicts on 3000 (Grafana) and 9091 (Prometheus)
 
 3. **App crashes on startup**:
    - Try running with administrator/elevated privileges

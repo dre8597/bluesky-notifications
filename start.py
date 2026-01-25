@@ -357,7 +357,7 @@ def is_port_in_use(port):
                 # Port is in use
                 return True
 
-def start_firehose_service():
+def start_firehose_service(dry_run=False):
     """Start the Firehose service."""
     print("Starting Firehose service...")
     
@@ -369,6 +369,12 @@ def start_firehose_service():
     try:
         from functions.firehose.main import main
         import asyncio
+        
+        # If dry-run is enabled, inject the flag into sys.argv for the firehose module
+        if dry_run:
+            if '--dry-run' not in sys.argv:
+                sys.argv.append('--dry-run')
+            print("🔧 Dry-run mode enabled: Firehose will run without OneSignal")
         
         # Create a new event loop for the firehose process
         loop = asyncio.new_event_loop()
@@ -462,6 +468,7 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description='Start the Bluesky Firehose Notification Service with metrics.')
     parser.add_argument('--electron-mode', action='store_true', help='Run in Electron app mode')
     parser.add_argument('--verbose', '-v', action='store_true', help='Enable verbose output')
+    parser.add_argument('--dry-run', action='store_true', help='Run firehose in dry-run mode (no OneSignal required)')
     return parser.parse_args()
 
 def main():
@@ -491,7 +498,7 @@ def main():
         sys.exit(1)
     
     # Start firehose service
-    firehose_task, loop = start_firehose_service()
+    firehose_task, loop = start_firehose_service(dry_run=args.dry_run)
     if not firehose_task or not loop:
         sys.exit(1)
     

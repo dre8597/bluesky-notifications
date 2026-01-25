@@ -40,6 +40,9 @@ class FirehoseMetrics:
         # Queue metrics
         self.queue_size = Gauge('firehose_queue_size', 'Number of items in processing queue')
         
+        # Runtime mode
+        self.dry_run_mode = Gauge('firehose_dry_run_mode', 'Whether the service is running in dry-run mode (1=yes, 0=no)')
+        
     def start_server(self):
         """Start the Prometheus HTTP server."""
         try:
@@ -131,6 +134,10 @@ class FirehoseMetrics:
     def time_api_request(self, endpoint):
         """Time an API request."""
         return self.api_request_time.labels(endpoint=endpoint).time()
+    
+    def set_dry_run_mode(self, is_dry_run):
+        """Set whether the service is running in dry-run mode."""
+        self.dry_run_mode.set(1 if is_dry_run else 0)
 
 # Singleton instance
 metrics = FirehoseMetrics() 

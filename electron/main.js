@@ -477,11 +477,11 @@ function createWindow() {
       submenu: [
         {
           label: 'Documentation',
-          click: () => shell.openExternal('https://github.com/yourusername/bluesky-notifications/wiki')
+          click: () => shell.openExternal('https://github.com/dre8597/bluesky-notifications/wiki')
         },
         {
           label: 'Report Issue',
-          click: () => shell.openExternal('https://github.com/yourusername/bluesky-notifications/issues')
+          click: () => shell.openExternal('https://github.com/dre8597/bluesky-notifications/issues')
         },
         { type: 'separator' },
         {
@@ -961,11 +961,20 @@ async function startPython(env) {
   // Ensure we have a valid working directory
   const workingDir = fs.existsSync(scriptDir) ? scriptDir : process.resourcesPath || os.tmpdir();
   
+  // Build Python arguments
+  const pyArgs = ['--electron-mode'];
+  
+  // Check for dry-run mode via environment variable
+  if (process.env.FIREHOSE_DRY_RUN === '1' || process.env.FIREHOSE_DRY_RUN === 'true') {
+    pyArgs.push('--dry-run');
+    console.log('🔧 Dry-run mode enabled via FIREHOSE_DRY_RUN environment variable');
+  }
+  
   const pyOptions = {
     mode: 'text',
     pythonPath: env.pythonPath,
     scriptPath: workingDir,
-    args: ['--electron-mode']
+    args: pyArgs
   };
 
   try {

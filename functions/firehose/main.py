@@ -1,6 +1,8 @@
+import argparse
 import asyncio
 import datetime
 import os
+import sys
 import time
 from typing import Dict, List, Tuple, Optional, Any, Callable
 
@@ -18,27 +20,16 @@ from onesignal_sdk.client import AsyncClient as OneSignalClient
 import platform
 from functions.firehose.metrics import metrics  
 
-# Global clients
+# Global clients - initialized conditionally based on runtime mode
 onesignal_client = None
 atproto_client = None
 
+# Global runtime configuration
+DRY_RUN = False
+ONESIGNAL_APP_ID = None
+
 # Load environment variables from .env file
 load_dotenv()
-
-# Initialize OneSignal client
-rest_api_key = os.environ.get('ONESIGNAL_REST_API_KEY')
-if not rest_api_key:
-    raise ValueError("ONESIGNAL_REST_API_KEY environment variable is required. Make sure it's set in your .env file.")
-
-onesignal_client = OneSignalClient(
-    app_id='7f7755f1-2215-4177-92ee-c1a97797518c',
-    rest_api_key=rest_api_key,
-)
-
-# Initialize AtProto client for profile lookups
-atproto_client = AtprotoClient()
-# Note: For production, you might want to authenticate the client
-# atproto_client.login(os.environ.get('BSKY_USERNAME'), os.environ.get('BSKY_PASSWORD'))
 
 
 def _is_users_content(user_did, subject):
@@ -141,6 +132,7 @@ def _is_mentioned(user_did, post_data):
 async def _validate_subscription(player_id: str, external_user_id: Optional[str] = None) -> bool:
     """
     Validate that a subscription is still active and valid.
+    In dry-run mode, always returns False (no subscriptions to validate).
 
     Args:
         player_id (str): OneSignal player ID
@@ -149,7 +141,12 @@ async def _validate_subscription(player_id: str, external_user_id: Optional[str]
     Returns:
         bool: True if subscription is valid
     """
-    global onesignal_client
+    global onesignal_client, DRY_RUN
+    
+    # In dry-run mode, skip validation
+    if DRY_RUN:
+        return False
+    
     if onesignal_client is None:
         return False
         
@@ -1177,6 +1174,7 @@ class FirehoseProcessor:
     async def send_notification(self, record, player_id_to_dids, record_type, actor_did):
         """
         Send push notification via OneSignal with rate limiting and batching.
+        In dry-run mode, logs the notification instead of sending.
         
         Args:
             record: The record data
@@ -1184,6 +1182,8 @@ class FirehoseProcessor:
             record_type: The type of record
             actor_did: The DID of the actor who created the record
         """
+        global DRY_RUN
+        
         try:
             # Get list of all player IDs
             player_ids = list(player_id_to_dids.keys())
@@ -1260,6 +1260,15 @@ class FirehoseProcessor:
                         }
                         
                         try:
+                            # In dry-run mode, just log what would have been sent
+                            if DRY_RUN:
+                                print(f"[DRY-RUN] Would send notification to device {player_id} for DIDs: {dids_to_notify}")
+                                print(f"[DRY-RUN]   Message: {notification['contents']['en']}")
+                                print(f"[DRY-RUN]   Type: {notification['data']['type']}")
+                                metrics.record_notification_sent()
+                                successful_notifications += 1
+                                continue
+                            
                             # Check if client is initialized
                             if onesignal_client is None:
                                 print(f"OneSignal client not initialized, skipping notification for {player_id}")
@@ -1274,10 +1283,10 @@ class FirehoseProcessor:
                             metrics.record_notification_sent()
                             successful_notifications += 1
                             
-                            print(f"Notification sent to device {player_id} for DIDs: {dids_to_notify}")
+                            print(f"✅ Notification sent to device {player_id} for DIDs: {dids_to_notify}")
                             
                         except Exception as e:
-                            print(f"OneSignal API error for player_id {player_id}: {e}")
+                            print(f"❌ OneSignal API error for player_id {player_id}: {e}")
                             # Record notification error
                             metrics.record_notification_error()
                             continue
@@ -1298,6 +1307,7 @@ class FirehoseProcessor:
         """
         Fetch subscriptions from OneSignal with pagination support.
         Only returns active mobile push subscriptions.
+        In dry-run mode, returns empty list (no subscriptions to process).
 
         Args:
             limit (int): Number of subscriptions to fetch per page
@@ -1306,7 +1316,13 @@ class FirehoseProcessor:
         Returns:
             Tuple[List[Dict], bool]: List of subscriptions and whether there are more pages
         """
+        global DRY_RUN
+        
         try:
+            # In dry-run mode, return empty subscriptions
+            if DRY_RUN:
+                return [], False
+            
             # Check if client is initialized
             if onesignal_client is None:
                 return [], False
@@ -1593,38 +1609,157 @@ class FirehoseProcessor:
                 await asyncio.sleep(60)
 
 
+def parse_arguments():
+    """Parse command-line arguments."""
+    parser = argparse.ArgumentParser(
+        description='Bluesky Firehose Notification Service',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Normal mode (requires OneSignal credentials):
+  python -m functions.firehose.main
+  
+  # Dry-run mode (no OneSignal required):
+  python -m functions.firehose.main --dry-run
+  
+  # Override OneSignal App ID:
+  python -m functions.firehose.main --onesignal-app-id YOUR_APP_ID
+        """
+    )
+    
+    parser.add_argument(
+        '--dry-run',
+        action='store_true',
+        help='Run in dry-run mode (no OneSignal notifications sent, credentials not required)'
+    )
+    
+    parser.add_argument(
+        '--onesignal-app-id',
+        type=str,
+        help='OneSignal App ID (overrides ONESIGNAL_APP_ID env var)'
+    )
+    
+    return parser.parse_args()
+
+
+def initialize_clients(dry_run=False, onesignal_app_id_override=None):
+    """
+    Initialize global clients based on runtime mode.
+    
+    Args:
+        dry_run: If True, skip OneSignal initialization
+        onesignal_app_id_override: Optional App ID override from CLI
+        
+    Returns:
+        tuple: (onesignal_client, atproto_client, app_id)
+        
+    Raises:
+        ValueError: If required env vars are missing in normal mode
+    """
+    global DRY_RUN, ONESIGNAL_APP_ID
+    
+    DRY_RUN = dry_run
+    
+    print(f"\n{'='*60}")
+    if dry_run:
+        print("🔧 DRY-RUN MODE ENABLED")
+        print("  • OneSignal notifications will NOT be sent")
+        print("  • OneSignal credentials are NOT required")
+        print("  • Firehose processing will run normally")
+        print(f"{'='*60}\n")
+        
+        # In dry-run mode, we still initialize AtProto client for profile lookups
+        # but skip OneSignal entirely
+        try:
+            from atproto import Client as AtprotoClient
+            atproto_client = AtprotoClient()
+            print("✅ AtProto client initialized for profile lookups")
+        except Exception as e:
+            print(f"⚠️  AtProto client initialization failed: {e}")
+            print("   Profile lookups may not work, but continuing in dry-run mode...")
+            atproto_client = None
+        
+        return None, atproto_client, None
+    
+    # Normal mode - validate required configuration
+    print("🚀 NORMAL MODE - OneSignal notifications enabled")
+    print(f"{'='*60}\n")
+    
+    # Check for required environment variables
+    rest_api_key = os.environ.get('ONESIGNAL_REST_API_KEY')
+    app_id = onesignal_app_id_override or os.environ.get('ONESIGNAL_APP_ID')
+    
+    errors = []
+    if not rest_api_key:
+        errors.append("  ❌ ONESIGNAL_REST_API_KEY is missing")
+    if not app_id:
+        errors.append("  ❌ ONESIGNAL_APP_ID is missing (set via env var or --onesignal-app-id flag)")
+    
+    if errors:
+        print("⚠️  CONFIGURATION ERRORS:\n")
+        for error in errors:
+            print(error)
+        print("\n📝 Required environment variables:")
+        print("  • ONESIGNAL_REST_API_KEY - Your OneSignal REST API key")
+        print("  • ONESIGNAL_APP_ID - Your OneSignal App ID")
+        print("\n💡 Tip: Copy .env.example to .env and fill in your credentials")
+        print("💡 Or use --dry-run to test without OneSignal\n")
+        raise ValueError("Missing required configuration. See errors above.")
+    
+    ONESIGNAL_APP_ID = app_id
+    
+    try:
+        from onesignal_sdk.client import AsyncClient as OneSignalClient
+        onesignal_client = OneSignalClient(
+            app_id=app_id,
+            rest_api_key=rest_api_key,
+        )
+        print(f"✅ OneSignal client initialized")
+        print(f"   App ID: {app_id[:20]}...{app_id[-4:]}")
+    except Exception as e:
+        print(f"❌ Failed to initialize OneSignal client: {e}")
+        raise
+    
+    try:
+        from atproto import Client as AtprotoClient
+        atproto_client = AtprotoClient()
+        print("✅ AtProto client initialized")
+    except Exception as e:
+        print(f"⚠️  AtProto client initialization failed: {e}")
+        print("   Profile lookups may not work, but continuing...")
+        atproto_client = None
+    
+    print()
+    return onesignal_client, atproto_client, app_id
+
+
 async def main():
     """Main entry point for the Bluesky Firehose service."""
     global onesignal_client, atproto_client 
 
+    # Parse command-line arguments
+    args = parse_arguments()
+    
     print("Starting Bluesky Firehose Notification Service...")
     
     try:
-        from dotenv import load_dotenv
-        load_dotenv()
-
-        from onesignal_sdk.client import AsyncClient as OneSignalClient
-        rest_api_key = os.environ.get('ONESIGNAL_REST_API_KEY')
-        if not rest_api_key:
-            raise ValueError("ONESIGNAL_REST_API_KEY env var required.")
-        onesignal_client = OneSignalClient(
-            app_id='7f7755f1-2215-4177-92ee-c1a97797518c',
-            rest_api_key=rest_api_key,
+        # Initialize clients based on mode
+        onesignal_client, atproto_client, app_id = initialize_clients(
+            dry_run=args.dry_run,
+            onesignal_app_id_override=args.onesignal_app_id
         )
-
-        from atproto import Client as AtprotoClient
-        atproto_client = AtprotoClient()
         
     except Exception as e:
-        print(f"Error during delayed import/init: {e}")
-        return # Stop execution if imports/init fail
+        print(f"\n❌ Initialization failed: {e}")
+        sys.exit(1)
     
     # Start metrics server immediately after basic initialization
     try:
         metrics.start_server()
-        print("Metrics server started on port 9092")
+        metrics.set_dry_run_mode(args.dry_run)
+        print("✅ Metrics server started (see console for port)")
     except Exception as e:
-        print(f"Failed to start metrics server: {e}")
+        print(f"⚠️  Failed to start metrics server: {e}")
         # Continue without metrics rather than exiting
         pass
     

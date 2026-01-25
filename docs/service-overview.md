@@ -34,10 +34,16 @@ The Bluesky Notifications Service is a real-time notification system that monito
    - Manages notification content and routing
 
 ### Data Structures
-1. **User Subscriptions**
+1. **User Subscriptions** (Multi-Device Support)
    ```python
+   # Maps user DIDs to sets of OneSignal player IDs (supports multiple devices per user)
    self.subscribed_users = {
-       "user_did": "onesignal_player_id"
+       "user_did": set(["player_id_1", "player_id_2"])
+   }
+   
+   # Reverse mapping: device to users (supports multiple accounts per device)
+   self.device_users = {
+       "player_id": set(["user_did_1", "user_did_2"])
    }
    ```
 
@@ -141,9 +147,17 @@ processor.set_notification_hours(
 
 ## Configuration
 
-The service requires the following environment variables:
+The service requires the following environment variables for production use:
 - `ONESIGNAL_REST_API_KEY`: Your OneSignal REST API key
 - `ONESIGNAL_APP_ID`: Your OneSignal application ID
+
+Optional environment variables:
+- `FIREHOSE_DRY_RUN`: Set to `1` or `true` to run without sending notifications (useful for testing)
+
+**Dry-Run Mode**: You can also use the `--dry-run` CLI flag to test the service without OneSignal credentials:
+```bash
+python -m functions.firehose.main --dry-run
+```
 
 ## Monitoring and Maintenance
 

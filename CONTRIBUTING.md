@@ -150,12 +150,35 @@ Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`
 ### Running Tests
 
 ```bash
-# Python tests
-python -m pytest tests/
+# Run firehose unit tests (using stdlib unittest)
+python -m unittest functions.firehose.test_main
+
+# Alternative: Run tests directly from the module
+python -m functions.firehose.test_main
 
 # JavaScript tests (if applicable)
 npm test
 ```
+
+**Note**: The project uses Python's built-in `unittest` framework. We don't currently use pytest.
+
+### Firehose Tests
+
+The firehose module includes regression tests for core functionality:
+
+```bash
+# Run firehose tests specifically
+python -m functions.firehose.test_main
+```
+
+These tests cover:
+- ✅ Argument parsing (`--dry-run`, `--onesignal-app-id`)
+- ✅ Configuration validation (env var requirements)
+- ✅ Dry-run mode works without OneSignal credentials
+- ✅ Normal mode fails fast with clear errors when config is missing
+- ✅ CLI overrides for OneSignal App ID
+
+**Note:** These tests are hermetic and don't require network access or OneSignal credentials.
 
 ### Writing Tests
 
