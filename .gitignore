@@ -16,3 +16,7 @@ dist
 *.log.**
 # Test coverage output
 coverage/
+
+# Playwright
+/test-results/
+/playwright-report/

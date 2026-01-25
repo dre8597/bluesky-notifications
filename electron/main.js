@@ -14,6 +14,7 @@ const { detectDockerComposeCommand } = require('./backend/docker-compose');
 const { buildPythonArgs, isTruthy } = require('./backend/python-args');
 const { createServiceStatusTracker } = require('./backend/service-status');
 const { processPythonJsonMessage } = require('./backend/python-messages');
+const { createMainOrchestrator } = require('./main-orchestrator');
 
 // Add a safer way to check development mode (DI-friendly)
 const isDev = determineIsDev({
@@ -68,7 +69,10 @@ function registerIpcHandlers() {
 }
 
 // Dashboard URLs
-const GRAFANA_URL = 'http://localhost:3000';
+// Allow tests (and advanced users) to override the dashboard target.
+// In Playwright E2E mode we point this at a local `file://` fixture to avoid
+// depending on Grafana/Docker in CI.
+const GRAFANA_URL = process.env.GRAFANA_URL || 'http://localhost:3000';
 const STATUS_PAGE_PATH = path.join(__dirname, 'status.html');
 
 // Get the actual project root directory (delegates to DI-friendly helper)
@@ -398,75 +402,29 @@ async function stopServices() {
   });
 }
 
-// App ready event
-app.whenReady().then(() => {
-  // Debug environment
-  console.log('=== ENVIRONMENT DEBUG ===');
-  console.log('Platform:', process.platform);
-  console.log('Current working directory:', process.cwd());
-  console.log('__dirname:', __dirname);
-  console.log('app.getAppPath():', app.getAppPath());
-  console.log('app.getPath(\'exe\'):', app.getPath('exe'));
-  console.log('app.getPath(\'userData\'):', app.getPath('userData'));
-  console.log('process.resourcesPath:', process.resourcesPath);
-  console.log('=== END ENVIRONMENT DEBUG ===');
-  
-  // Check for resources directory
-  const resourcesDir = path.join(app.getAppPath(), 'resources');
-  console.log(`Checking for resources directory at: ${resourcesDir}`);
-  if (fs.existsSync(resourcesDir)) {
-    console.log('Resources directory exists. Contents:');
-    try {
-      const files = fs.readdirSync(resourcesDir);
-      files.forEach(file => console.log(`- ${file}`));
-    } catch (err) {
-      console.error('Error reading resources directory:', err);
-    }
-  } else {
-    console.warn('Resources directory not found!');
-  }
-  
-  // Initialize paths
-  projectRoot = getProjectRoot();
-  console.log('Project root directory:', projectRoot);
-
-  createWindow();
-
-  // Wire up IPC channels expected by preload/status UI
-  // (register after window creation so reload handler can load dashboard)
-  registerIpcHandlers();
-
-  startBackend();
-  
-  app.on('activate', function () {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
-
-// App will quit when all windows are closed (except on macOS)
-app.on('window-all-closed', function () {
-  if (process.platform !== 'darwin') {
-    isShuttingDown = true;
-    stopServices().then(() => {
-      app.quit();
-    });
-  }
-});
-
-// Handle macOS dock click
-app.on('activate', function () {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
-});
-
-// Clean shutdown
-app.on('before-quit', async (event) => {
-  if (!isShuttingDown) {
-    event.preventDefault();
-    isShuttingDown = true;
-    await stopServices();
-    app.quit();
-  }
-});
+// App lifecycle wiring extracted to a DI-friendly module for unit testing.
+createMainOrchestrator({
+  app,
+  BrowserWindow,
+  fs,
+  path,
+  platform: process.platform,
+  env: process.env,
+  dirname: __dirname,
+  getIsShuttingDown: () => isShuttingDown,
+  setIsShuttingDown: (v) => {
+    isShuttingDown = v;
+  },
+  getProjectRoot,
+  setProjectRoot: (v) => {
+    projectRoot = v;
+  },
+  createWindow,
+  registerIpcHandlers,
+  startBackend,
+  stopServices,
+  log: console
+}).start();
 
 // IPC events for renderer process communication could be added here 
 

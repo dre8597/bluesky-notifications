@@ -20,6 +20,35 @@ This document establishes the testing strategy and coverage requirements for the
 
 ## 2. Language-Specific Coverage Scope
 
+### 2.0 Electron E2E Smoke Tests (Playwright)
+
+The project includes **optional** Playwright-based E2E smoke tests that launch the Electron app and validate:
+- The main window opens and renders the **status** screen
+- The preload bridge (`window.electron`) is present
+- A basic IPC flow works (e.g., `app:reload` / `app:quit`)
+
+**Important:** These tests are designed to be **non-blocking** for PRs initially.
+They should be run manually (or in a nightly workflow) because full end-to-end startup
+may require Docker/Grafana/Python in real deployments.
+
+**Run locally:**
+```bash
+npm run e2e
+```
+
+**Install browsers (first-time):**
+```bash
+npm run e2e:install
+```
+
+**Notes:**
+- The smoke suite sets `PLAYWRIGHT_E2E=1` to skip backend startup during the run.
+- The suite also sets `GRAFANA_URL` to a local `file://` fixture (`electron/dashboard-mock.html`) so the
+  status page can transition to a “dashboard” without requiring Docker/Grafana.
+- Artifacts: `test-results/` and `playwright-report/` (HTML)
+
+
+
 ### 2.1 JavaScript/TypeScript Coverage
 
 **What Counts:**
