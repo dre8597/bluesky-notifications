@@ -1492,7 +1492,7 @@ def run_tests():
     try:
         from functions.firehose.test_metrics import TestFirehoseMetrics
         suite.addTests(loader.loadTestsFromTestCase(TestFirehoseMetrics))
-    except Exception:
+    except ImportError:
         # If metrics test module isn't available for some reason, don't fail the suite
         pass
     
