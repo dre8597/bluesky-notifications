@@ -3,7 +3,8 @@ const path = require('path');
 const fs = require('fs');
 const { spawn, exec: execCallback } = require('child_process');
 const { execSync } = require('child_process');
-const { exec: execPromise } = require('child_process').promises;
+const util = require('util');
+const execPromise = util.promisify(execCallback);
 const exec = execCallback; // For backward compatibility with existing callback-based code
 const os = require('os');
 
@@ -12,7 +13,7 @@ const { determineIsDev, resolveProjectRoot } = require('./platform-utils');
 const { setupPythonEnvironment: setupPythonEnvironmentPure } = require('./config');
 const { createIpcHandlers } = require('./ipc-handlers');
 const { createMainWindow } = require('./create-window');
-const { detectDockerComposeCommand } = require('./backend/docker-compose');
+const { detectDockerComposeCommandAsync } = require('./backend/docker-compose');
 const { buildPythonArgs, isTruthy } = require('./backend/python-args');
 const { createServiceStatusTracker } = require('./backend/service-status');
 const { processPythonJsonMessage } = require('./backend/python-messages');
@@ -470,8 +471,8 @@ async function startBackend() {
   // Determine the best docker compose command (delegates to pure/DI-friendly helper)
 
   try {
-    const { command, args } = detectDockerComposeCommand({
-      execSync,
+    const { command, args } = await detectDockerComposeCommandAsync({
+      spawn,
       env: process.env,
       log: console
     });

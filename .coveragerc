@@ -4,15 +4,10 @@ source =
     functions/firehose
 omit =
     */venv/*
-    venv/*
     */__pycache__/*
-    *__pycache__*
     */dist/*
-    dist/*
     */resources/*
-    resources/*
     */node_modules/*
-    node_modules/*
     */.git/*
     */.mypy_cache/*
     */.pytest_cache/*
