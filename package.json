@@ -15,6 +15,12 @@
     "fix-icons": "node fix-icons.js",
     "check-env": "node check-environment.js",
     "debug": "node debug-start.js",
+    "e2e": "playwright test",
+    "e2e:install": "playwright install --with-deps",
+    "ci:test": "npm run test:coverage && python -m coverage run -m unittest discover -s functions/firehose -p 'test_*.py' && python -m coverage report --fail-under=80",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "postinstall": "electron-builder install-app-deps"
   },
   "author": "",
@@ -24,11 +30,15 @@
     "python-shell": "^5.0.0"
   },
   "devDependencies": {
+    "@vitest/coverage-v8": "^4.0.18",
+    "@playwright/test": "^1.49.0",
+    "playwright": "^1.49.0",
     "canvas": "^3.1.0",
     "electron": "^28.3.3",
     "electron-builder": "^24.13.3",
     "node-fetch": "^2.7.0",
-    "png-to-ico": "^2.1.8"
+    "png-to-ico": "^2.1.8",
+    "vitest": "^4.0.18"
   },
   "build": {
     "appId": "com.bluesky.notifications",

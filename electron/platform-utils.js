@@ -1,0 +1,93 @@
+'use strict';
+
+/**
+ * Determine whether we're running in development mode.
+ * Pure/DI-friendly: callers provide argv/env/execPath and a require function.
+ */
+function determineIsDev({ requireFn, argv, env, execPath, log = console } = {}) {
+  const safeArgv = Array.isArray(argv) ? argv : [];
+  const safeEnv = env || {};
+  const safeExecPath = typeof execPath === 'string' ? execPath : '';
+
+  // Prefer electron-is-dev when available.
+  try {
+    if (typeof requireFn === 'function') {
+      const value = requireFn('electron-is-dev');
+      if (typeof value === 'boolean') {
+        log?.log?.('Using electron-is-dev for development detection:', value);
+        return value;
+      }
+    }
+  } catch (err) {
+    log?.warn?.('electron-is-dev not found, falling back to argv/env/execPath');
+  }
+
+  // Explicit flag wins.
+  const hasDevFlag = safeArgv.some((a) => a === '--dev');
+  if (hasDevFlag) {
+    log?.log?.('--dev flag detected in process.argv');
+    return true;
+  }
+
+  // NODE_ENV.
+  const nodeEnv = safeEnv.NODE_ENV;
+  const isDevFromEnv = nodeEnv === 'development';
+  log?.log?.(`Checking NODE_ENV: ${nodeEnv}, isDev: ${isDevFromEnv}`);
+  if (isDevFromEnv) return true;
+
+  // Heuristic: electron binary path (mostly useful for local runs).
+  const lowered = safeExecPath.toLowerCase();
+  const isElectronDev = lowered.includes('electron') && !lowered.includes('.app');
+  log?.log?.(`Checking execPath: ${lowered}, isElectronDev: ${isElectronDev}`);
+  return isElectronDev;
+}
+
+/**
+ * Resolve the effective project/resources root.
+ * In dev, this is typically the repo root (`app.getAppPath()`).
+ * In production, this maps to the packaged resources directory.
+ */
+function resolveProjectRoot({
+  isDev,
+  appPath,
+  platform,
+  resourcesPath,
+  exePath,
+  existsSync,
+  join,
+  log = console
+} = {}) {
+  const safeJoin = typeof join === 'function' ? join : (...parts) => parts.join('/');
+  const safeExistsSync = typeof existsSync === 'function' ? existsSync : () => false;
+
+  if (isDev) {
+    log?.log?.('Development mode - Using project root:', appPath);
+    return appPath;
+  }
+
+  let resolved;
+
+  if (platform === 'darwin') {
+    log?.log?.('Production mode - Checking paths');
+
+    if (typeof appPath === 'string' && appPath.includes('.app/Contents/Resources')) {
+      resolved = appPath;
+    } else {
+      resolved = safeJoin(appPath, 'resources');
+      if (!safeExistsSync(resolved)) {
+        // Fallback to app bundle Resources path.
+        resolved = safeJoin(exePath, '..', '..', 'Resources');
+      }
+    }
+  } else {
+    resolved = resourcesPath || safeJoin(appPath, 'resources');
+  }
+
+  log?.log?.('Final resources path:', resolved);
+  return resolved;
+}
+
+module.exports = {
+  determineIsDev,
+  resolveProjectRoot
+};

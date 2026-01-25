@@ -398,17 +398,24 @@ class FirehoseProcessor:
             
         self._cleanup_task = asyncio.create_task(self._periodic_cleanup())
         
-    async def _periodic_cleanup(self):
-        """Periodically clean up resources."""
+    async def _periodic_cleanup(
+        self,
+        *,
+        sleep: Callable[[float], Any] = asyncio.sleep,
+    ):
+        """Periodically clean up resources.
+
+        `sleep` is injectable to keep unit tests fast and hermetic.
+        """
         while not self._shutdown:
             try:
-                await asyncio.sleep(60)  # Check every minute
+                await sleep(60)  # Check every minute
                 await self._check_memory_usage()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 print(f"Error in cleanup task: {e}")
-                await asyncio.sleep(5)
+                await sleep(5)
 
     async def initialize(self):
         """Initialize the processor with optimized resource management."""
@@ -713,105 +720,120 @@ class FirehoseProcessor:
         return (mute_info['muted_dids'] is None or 
                 author_did in mute_info['muted_dids'])
 
-    async def start(self):
-        """Start processing the firehose."""
-        
-        async def on_message_callback(message):
-            commit = parse_subscribe_repos_message(message)
-            
-            if not isinstance(commit, models.ComAtprotoSyncSubscribeRepos.Commit):
-                return
-                
-            # Record metric for message received
-            metrics.record_message_received()
-            
-            try:
-                # Ensure we get bytes for CAR processing
-                blocks_data = commit.blocks
-                if isinstance(blocks_data, str):
-                    blocks_data = blocks_data.encode()
-                car = CAR.from_bytes(blocks_data)
-                for op_index, op in enumerate(commit.ops):
-                    try:
-                        if op.action == 'create':
-                            # Get the record from the CAR file
-                            # Safely handle CID being None
-                            if op.cid is None:
-                                continue
-                                
-                            record = car.blocks.get(op.cid)
-                            if record is None:
-                                continue
-                                
-                            # Parse record
-                            uri = None
-                            record_type = record.get('$type')
-                            if record_type == 'app.bsky.feed.post':
-                                # For posts, we construct the URI from the commit operation
-                                uri = AtUri.from_str(f'at://{commit.repo}/{op.path}') # Corrected URI construction
-                            elif record_type in ['app.bsky.feed.like', 'app.bsky.feed.repost', 'app.bsky.graph.follow'] and 'subject' in record:
-                                # For other record types that have a subject field
-                                subject_data = record['subject']
-                                if isinstance(subject_data, str):
-                                    uri = AtUri.from_str(subject_data) # Direct URI string
-                                elif isinstance(subject_data, dict) and 'uri' in subject_data:
-                                    uri = AtUri.from_str(subject_data['uri']) # URI within a dict
-                                # Handle potential list subjects if necessary, though less common now
-                            
-                            if uri:
-                                commit_block = car.blocks.get(commit.commit)
-                                if commit_block is None:
-                                    print(f"Warning: Could not find commit block for {commit.commit}")
-                                    continue
-                                    
-                                # Safely extract the DID
-                                actor_did = commit_block.get('did')
-                                if not actor_did:
-                                    print(f"Warning: No DID found in commit block")
-                                    continue
-                                    
-                                # Use a timer context for message processing
-                                with metrics.time_message_processing():
-                                    await self.handle_record(uri, record, actor_did)
-                                    # Record successful processing
-                                    metrics.record_message_processed()
-                            
-                        elif op.action == 'delete':
-                            # Handle deletions if needed
-                            pass
-                            
-                        elif op.action == 'update':
-                            # Handle updates if needed
-                            pass
-                            
-                    except Exception as e:
-                        print(f"Error processing operation {op_index + 1} ({op.action}): {e}") # Modified Error Log
-                        # Record processing error
-                        metrics.record_processing_error()
+    def _build_uri_from_record(self, commit, op, record) -> Optional[AtUri]:
+        """Build an AtUri for a record based on record type and commit/op context."""
+        try:
+            record_type = record.get('$type') if isinstance(record, dict) else None
+            if record_type == 'app.bsky.feed.post':
+                return AtUri.from_str(f'at://{commit.repo}/{op.path}')
+
+            if record_type in ('app.bsky.feed.like', 'app.bsky.feed.repost', 'app.bsky.graph.follow') and isinstance(record, dict):
+                subject_data = record.get('subject')
+                if isinstance(subject_data, str):
+                    return AtUri.from_str(subject_data)
+                if isinstance(subject_data, dict) and 'uri' in subject_data:
+                    return AtUri.from_str(subject_data['uri'])
+
+            return None
+        except Exception as e:
+            print(f"Error building URI: {e}")
+            return None
+
+    async def _process_firehose_message(
+        self,
+        message: Any,
+        *,
+        parse_message: Callable[[Any], Any] = parse_subscribe_repos_message,
+        car_from_bytes: Callable[[bytes], Any] = CAR.from_bytes,
+    ) -> None:
+        """Parse a raw firehose message, iterate commit operations, and dispatch records."""
+        commit = parse_message(message)
+
+        if not isinstance(commit, models.ComAtprotoSyncSubscribeRepos.Commit):
+            return
+
+        metrics.record_message_received()
+
+        try:
+            blocks_data = commit.blocks
+            if isinstance(blocks_data, str):
+                blocks_data = blocks_data.encode()
+
+            car = car_from_bytes(blocks_data)
+
+            for op_index, op in enumerate(commit.ops):
+                try:
+                    if op.action != 'create':
                         continue
-                        
-            except Exception as e:
-                print(f"Error processing commit: {e}")
-                # Record processing error
-                metrics.record_processing_error()
+
+                    if op.cid is None:
+                        continue
+
+                    record = car.blocks.get(op.cid)
+                    if record is None:
+                        continue
+
+                    uri = self._build_uri_from_record(commit, op, record)
+                    if not uri:
+                        continue
+
+                    commit_block = car.blocks.get(commit.commit)
+                    if commit_block is None:
+                        print(f"Warning: Could not find commit block for {commit.commit}")
+                        continue
+
+                    actor_did = commit_block.get('did') if isinstance(commit_block, dict) else None
+                    if not actor_did:
+                        print("Warning: No DID found in commit block")
+                        continue
+
+                    with metrics.time_message_processing():
+                        await self.handle_record(uri, record, actor_did)
+                        metrics.record_message_processed()
+
+                except Exception as e:
+                    print(f"Error processing operation {op_index + 1} ({getattr(op, 'action', 'unknown')}): {e}")
+                    metrics.record_processing_error()
+                    continue
+
+        except Exception as e:
+            print(f"Error processing commit: {e}")
+            metrics.record_processing_error()
+
+    async def start(
+        self,
+        *,
+        max_loops: Optional[int] = None,
+        sleep: Callable[[float], Any] = asyncio.sleep,
+    ):
+        """Start processing the firehose.
+
+        Args:
+            max_loops: Optional maximum number of (re)connection loops. Intended for tests.
+            sleep: Sleep function injection (defaults to asyncio.sleep). Intended for tests.
+        """
+
+        async def on_message_callback(message):
+            await self._process_firehose_message(message)
 
         async def on_error_callback(error):
-            print(f"Error in firehose subscription: {error}") # Keep standard error message
-            # Implement reconnection logic here if needed
-            await asyncio.sleep(1)
+            print(f"Error in firehose subscription: {error}")
+            await sleep(1)
 
-        # Start the firehose client
-        while True:
+        loops = 0
+        while not self._shutdown and (max_loops is None or loops < max_loops):
             try:
-                # Use self.service_url which was stored during init
                 print(f"Attempting to connect to firehose: {self.service_url} (Timeout: 30s)")
-                # Use original callbacks now
                 await self.client.start(on_message_callback, on_error_callback)
                 print("Firehose connection closed, attempting to reconnect...")
-                await asyncio.sleep(self.connection_retry_delay)  # Wait before reconnecting
+                loops += 1
+                if not self._shutdown and (max_loops is None or loops < max_loops):
+                    await sleep(self.connection_retry_delay)
             except Exception as e:
                 print(f"Connection error: {e}")
-                await asyncio.sleep(self.connection_retry_delay)
+                loops += 1
+                if not self._shutdown and (max_loops is None or loops < max_loops):
+                    await sleep(self.connection_retry_delay)
 
     async def handle_record(self, uri: AtUri, record: dict, actor_did: AtUri):
         """Handle a record from the firehose with optimized processing."""
@@ -1440,173 +1462,180 @@ class FirehoseProcessor:
             try:
                 # Wait for sync interval
                 await asyncio.sleep(self.sync_interval)
-                
-                if self._shutdown:
-                    break
-                    
-                # Check memory usage before sync
-                current_memory = await self._check_memory_usage()
-                if current_memory > self.max_memory_mb:
-                    print("Skipping sync due to high memory usage")
-                    continue
-                
-                print("Starting periodic subscription sync...")
-                
-                # Fetch current subscriptions in batches
-                current_subscriptions = []
-                batch_size = 20
-                offset = 0
-                
-                while True:
-                    batch = await self._get_onesignal_subscriptions(limit=batch_size, offset=offset)
-                    if not batch[0]:
-                        break
-                        
-                    current_subscriptions.extend(batch[0])
-                    if not batch[1]:  # No more pages
-                        break
-                        
-                    offset += batch_size
-                    await asyncio.sleep(1)  # Rate limiting
-                
-                # Build current state mappings
-                current_did_to_player_ids = {}  # {did: set(player_ids)}
-                current_player_id_to_dids = {}  # {player_id: set(dids)}
-                
-                for sub in current_subscriptions:
-                    did = sub['external_user_id']
-                    player_id = sub['player_id']
-                    
-                    # Update both mappings
-                    if did not in current_did_to_player_ids:
-                        current_did_to_player_ids[did] = set()
-                    current_did_to_player_ids[did].add(player_id)
-                    
-                    if player_id not in current_player_id_to_dids:
-                        current_player_id_to_dids[player_id] = set()
-                    current_player_id_to_dids[player_id].add(did)
-                
-                # Find DIDs that are new or no longer exist
-                current_dids = set(current_did_to_player_ids.keys())
-                existing_dids = set(self.subscribed_users.keys())
-                
-                new_dids = current_dids - existing_dids
-                removed_dids = existing_dids - current_dids
-                
-                # Find player_ids that are new or no longer exist
-                current_player_ids = set(current_player_id_to_dids.keys())
-                existing_player_ids = set(self.device_users.keys())
-                
-                new_player_ids = current_player_ids - existing_player_ids
-                removed_player_ids = existing_player_ids - current_player_ids
-                
-                # Process new subscriptions in batches
-                for i in range(0, len(new_dids), self.max_batch_size):
-                    batch_dids = list(new_dids)[i:i + self.max_batch_size]
-                    
-                    for did in batch_dids:
-                        # Get all player IDs for this DID
-                        player_ids = current_did_to_player_ids[did]
-                        
-                        # Add subscriptions for each device
-                        for player_id in player_ids:
-                            if await _validate_subscription(player_id):
-                                self.add_user_subscription(did, player_id)
-                    
-                    # Check memory after each batch
-                    await self._check_memory_usage()
-                    await asyncio.sleep(0.1)  # Yield to event loop
-                
-                # Remove old subscriptions
-                for did in removed_dids:
-                    self.remove_user_subscription(did)
-                
-                # Remove old devices
-                for player_id in removed_player_ids:
-                    self.remove_device_subscription(player_id)
-                
-                # Update existing mappings with any changes
-                for did, player_ids in current_did_to_player_ids.items():
-                    if did in self.subscribed_users:
-                        # Find player IDs to add and remove
-                        existing_player_ids = self.subscribed_users[did]
-                        to_add = player_ids - existing_player_ids
-                        to_remove = existing_player_ids - player_ids
-                        
-                        # Add new player IDs
-                        for player_id in to_add:
-                            if await _validate_subscription(player_id):
-                                self.subscribed_users[did].add(player_id)
-                        
-                        # Remove old player IDs
-                        for player_id in to_remove:
-                            self.subscribed_users[did].discard(player_id)
-                            # If empty, will be cleaned up later
-                
-                # Update device_users mapping
-                for player_id, dids in current_player_id_to_dids.items():
-                    if player_id in self.device_users:
-                        # Find DIDs to add and remove
-                        existing_dids = self.device_users[player_id]
-                        to_add = dids - existing_dids
-                        to_remove = existing_dids - dids
-                        
-                        # Add new DIDs
-                        for did in to_add:
-                            self.device_users[player_id].add(did)
-                            # Make sure DID-to-player_id mapping exists
-                            if did not in self.subscribed_users:
-                                self.subscribed_users[did] = set()
-                            self.subscribed_users[did].add(player_id)
-                        
-                        # Remove old DIDs
-                        for did in to_remove:
-                            self.device_users[player_id].discard(did)
-                            # Also update the reverse mapping
-                            if did in self.subscribed_users:
-                                self.subscribed_users[did].discard(player_id)
-                                if not self.subscribed_users[did]:
-                                    del self.subscribed_users[did]
-                
-                # Clean up empty sets
-                empty_dids = [did for did, player_ids in self.subscribed_users.items() if not player_ids]
-                for did in empty_dids:
-                    del self.subscribed_users[did]
-                    self.follow_notifications.pop(did, None)
-                    self.muted_notifications.pop(did, None)
-                    self.time_preferences.pop(did, None)
-                
-                empty_player_ids = [pid for pid, dids in self.device_users.items() if not dids]
-                for pid in empty_player_ids:
-                    del self.device_users[pid]
-                
-                # Update last sync time
-                self.last_sync_time = datetime.datetime.now(datetime.timezone.utc)
-                print(f"Sync complete. Added DIDs: {len(new_dids)}, Removed DIDs: {len(removed_dids)}")
-                print(f"Added devices: {len(new_player_ids)}, Removed devices: {len(removed_player_ids)}")
-                print(f"Unique devices: {len(self.device_users)}")
-                print(f"Users with multiple profiles: {sum(1 for dids in self.device_users.values() if len(dids) > 1)}")
-                print(f"Profiles with multiple devices: {sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)}")
-                
-                # Update subscription metrics
-                multi_device_users = sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)
-                multi_user_devices = sum(1 for dids in self.device_users.values() if len(dids) > 1)
-                metrics.update_subscription_metrics(
-                    total=len(self.subscribed_users),
-                    active=len(self.subscribed_users),  # All subscriptions are considered active after sync
-                    multi_device_users=multi_device_users,
-                    multi_user_devices=multi_user_devices
-                )
-                
-                # Clean up resources after sync
-                await self._cleanup_resources()
-                
+                await self._sync_subscriptions_once(sleep=asyncio.sleep)
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 print(f"Error during periodic sync: {e}")
                 # Wait a bit before retrying after error
                 await asyncio.sleep(60)
+
+    async def _sync_subscriptions_once(self, *, sleep: Callable[[float], Any] = asyncio.sleep) -> None:
+        """Run one subscription sync iteration.
+
+        Extracted from `_periodic_sync` so tests can execute a single, hermetic pass
+        without waiting for real timeouts.
+        """
+
+        if self._shutdown:
+            return
+
+        # Check memory usage before sync
+        current_memory = await self._check_memory_usage()
+        if current_memory > self.max_memory_mb:
+            print("Skipping sync due to high memory usage")
+            return
+
+        print("Starting periodic subscription sync...")
+
+        # Fetch current subscriptions in batches
+        current_subscriptions: List[Dict] = []
+        batch_size = 20
+        offset = 0
+
+        while True:
+            batch = await self._get_onesignal_subscriptions(limit=batch_size, offset=offset)
+            if not batch[0]:
+                break
+
+            current_subscriptions.extend(batch[0])
+            if not batch[1]:  # No more pages
+                break
+
+            offset += batch_size
+            await sleep(1)  # Rate limiting
+
+        # Build current state mappings
+        current_did_to_player_ids: Dict[str, set] = {}  # {did: set(player_ids)}
+        current_player_id_to_dids: Dict[str, set] = {}  # {player_id: set(dids)}
+
+        for sub in current_subscriptions:
+            did = sub['external_user_id']
+            player_id = sub['player_id']
+
+            # Update both mappings
+            if did not in current_did_to_player_ids:
+                current_did_to_player_ids[did] = set()
+            current_did_to_player_ids[did].add(player_id)
+
+            if player_id not in current_player_id_to_dids:
+                current_player_id_to_dids[player_id] = set()
+            current_player_id_to_dids[player_id].add(did)
+
+        # Find DIDs that are new or no longer exist
+        current_dids = set(current_did_to_player_ids.keys())
+        existing_dids = set(self.subscribed_users.keys())
+
+        new_dids = current_dids - existing_dids
+        removed_dids = existing_dids - current_dids
+
+        # Find player_ids that are new or no longer exist
+        current_player_ids = set(current_player_id_to_dids.keys())
+        existing_player_ids = set(self.device_users.keys())
+
+        new_player_ids = current_player_ids - existing_player_ids
+        removed_player_ids = existing_player_ids - current_player_ids
+
+        # Process new subscriptions in batches
+        for i in range(0, len(new_dids), self.max_batch_size):
+            batch_dids = list(new_dids)[i:i + self.max_batch_size]
+
+            for did in batch_dids:
+                # Get all player IDs for this DID
+                player_ids = current_did_to_player_ids[did]
+
+                # Add subscriptions for each device
+                for player_id in player_ids:
+                    if await _validate_subscription(player_id):
+                        self.add_user_subscription(did, player_id)
+
+            # Check memory after each batch
+            await self._check_memory_usage()
+            await sleep(0.1)  # Yield to event loop
+
+        # Remove old subscriptions
+        for did in removed_dids:
+            self.remove_user_subscription(did)
+
+        # Remove old devices
+        for player_id in removed_player_ids:
+            self.remove_device_subscription(player_id)
+
+        # Update existing mappings with any changes
+        for did, player_ids in current_did_to_player_ids.items():
+            if did in self.subscribed_users:
+                # Find player IDs to add and remove
+                existing_player_ids = self.subscribed_users[did]
+                to_add = player_ids - existing_player_ids
+                to_remove = existing_player_ids - player_ids
+
+                # Add new player IDs
+                for player_id in to_add:
+                    if await _validate_subscription(player_id):
+                        self.subscribed_users[did].add(player_id)
+
+                # Remove old player IDs
+                for player_id in to_remove:
+                    self.subscribed_users[did].discard(player_id)
+                    # If empty, will be cleaned up later
+
+        # Update device_users mapping
+        for player_id, dids in current_player_id_to_dids.items():
+            if player_id in self.device_users:
+                # Find DIDs to add and remove
+                existing_dids = self.device_users[player_id]
+                to_add = dids - existing_dids
+                to_remove = existing_dids - dids
+
+                # Add new DIDs
+                for did in to_add:
+                    self.device_users[player_id].add(did)
+                    # Make sure DID-to-player_id mapping exists
+                    if did not in self.subscribed_users:
+                        self.subscribed_users[did] = set()
+                    self.subscribed_users[did].add(player_id)
+
+                # Remove old DIDs
+                for did in to_remove:
+                    self.device_users[player_id].discard(did)
+                    # Also update the reverse mapping
+                    if did in self.subscribed_users:
+                        self.subscribed_users[did].discard(player_id)
+                        if not self.subscribed_users[did]:
+                            del self.subscribed_users[did]
+
+        # Clean up empty sets
+        empty_dids = [did for did, player_ids in self.subscribed_users.items() if not player_ids]
+        for did in empty_dids:
+            del self.subscribed_users[did]
+            self.follow_notifications.pop(did, None)
+            self.muted_notifications.pop(did, None)
+            self.time_preferences.pop(did, None)
+
+        empty_player_ids = [pid for pid, dids in self.device_users.items() if not dids]
+        for pid in empty_player_ids:
+            del self.device_users[pid]
+
+        # Update last sync time
+        self.last_sync_time = datetime.datetime.now(datetime.timezone.utc)
+        print(f"Sync complete. Added DIDs: {len(new_dids)}, Removed DIDs: {len(removed_dids)}")
+        print(f"Added devices: {len(new_player_ids)}, Removed devices: {len(removed_player_ids)}")
+        print(f"Unique devices: {len(self.device_users)}")
+        print(f"Users with multiple profiles: {sum(1 for dids in self.device_users.values() if len(dids) > 1)}")
+        print(f"Profiles with multiple devices: {sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)}")
+
+        # Update subscription metrics
+        multi_device_users = sum(1 for devices in self.subscribed_users.values() if len(devices) > 1)
+        multi_user_devices = sum(1 for dids in self.device_users.values() if len(dids) > 1)
+        metrics.update_subscription_metrics(
+            total=len(self.subscribed_users),
+            active=len(self.subscribed_users),  # All subscriptions are considered active after sync
+            multi_device_users=multi_device_users,
+            multi_user_devices=multi_user_devices
+        )
+
+        # Clean up resources after sync
+        await self._cleanup_resources()
 
 
 def parse_arguments():

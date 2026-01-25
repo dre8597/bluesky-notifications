@@ -1,0 +1,6 @@
+# Development / CI test tooling (not required at runtime)
+#
+# Install:
+#   python -m pip install -r requirements.txt -r requirements-dev.txt
+#
+coverage>=7.0.0
