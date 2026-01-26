@@ -104,4 +104,43 @@ describe('electron/config setupPythonEnvironment()', () => {
     expect(result.errors.join('\n')).toMatch(/Start script not found/i);
     expect(result.checkedStartScriptPaths.length).toBeGreaterThanOrEqual(1);
   });
+
+  it('in production, prefers bundled python runtime when present', async () => {
+    const path = require('path');
+    const projectRoot = '/repo';
+    const resourcesPath = '/Resources';
+
+    // setupPythonEnvironment() uses process.arch to select the folder.
+    const bundledPython = path.join(
+      resourcesPath,
+      'python-runtime',
+      `darwin-${process.arch}`,
+      'python',
+      'bin',
+      'python3'
+    );
+
+    const fs = makeFs({
+      existsMap: {
+        [path.join(projectRoot, '.python-path')]: false,
+        [bundledPython]: true,
+        [path.join(projectRoot, 'start.py')]: true
+      }
+    });
+
+    const result = await setupPythonEnvironment({
+      projectRoot,
+      isDev: false,
+      platform: 'darwin',
+      appPath: '/app',
+      resourcesPath,
+      fs,
+      path,
+      exec: vi.fn().mockResolvedValue({ stdout: '', stderr: '' }),
+      env: {},
+      log: { log: vi.fn(), warn: vi.fn() }
+    });
+
+    expect(result.pythonPath).toBe(bundledPython);
+  });
 });

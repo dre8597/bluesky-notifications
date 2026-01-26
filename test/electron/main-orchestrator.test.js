@@ -104,10 +104,7 @@ describe('electron/main-orchestrator', () => {
       log: { log: vi.fn(), warn: vi.fn(), error: vi.fn() }
     });
 
-    orchestrator.onWindowAllClosed();
-
-    // allow promise chain to settle
-    await Promise.resolve();
+    await orchestrator.onWindowAllClosed();
 
     expect(setIsShuttingDown).toHaveBeenCalledWith(true);
     expect(stopServices).toHaveBeenCalledTimes(1);

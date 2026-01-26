@@ -7,16 +7,15 @@ import time
 from typing import Dict, List, Tuple, Optional, Any, Callable
 
 import pytz
+import websockets
 from atproto import (
     CAR,
     AsyncFirehoseSubscribeReposClient,
     AtUri,
     models,
-    parse_subscribe_repos_message,
-    Client as AtprotoClient
+    parse_subscribe_repos_message
 )
 from dotenv import load_dotenv
-from onesignal_sdk.client import AsyncClient as OneSignalClient
 import platform
 from functions.firehose.metrics import metrics  
 
@@ -192,11 +191,14 @@ async def _validate_subscription(player_id: str, external_user_id: Optional[str]
 
 
 class FirehoseProcessor:
-    def __init__(self, service_url="wss://bsky.social/xrpc"):
+    def __init__(self, service_url="wss://relay1.us-east.bsky.network/xrpc"):
         """Initialize the FirehoseProcessor with configurable endpoint."""
         self.service_url = service_url # Store the service URL (for logging)
         # Constructor expects Params object or dict, not URL string. Defaults likely correct.
-        self.client = AsyncFirehoseSubscribeReposClient()
+        self.client = AsyncFirehoseSubscribeReposClient(
+            base_uri=service_url,
+            recv_timeout=30.0,
+        )
         # Modified: Dictionary to store user subscriptions: {did: set(onesignal_player_ids)}
         # This allows multiple devices to receive notifications for the same DID
         self.subscribed_users = {}
@@ -262,6 +264,8 @@ class FirehoseProcessor:
         self._profile_cache = {}  # {did: {'profile': {...}, 'timestamp': unix_time}}
         self._profile_cache_ttl = 3600  # Cache profiles for 1 hour
         self._profile_fetch_lock = asyncio.Lock()  # Lock for concurrent profile fetches
+
+        self._has_received_firehose_message = False
         self._profile_fetch_semaphore = asyncio.Semaphore(5)  # Limit concurrent API calls
 
     async def _check_memory_usage(self):
@@ -380,7 +384,10 @@ class FirehoseProcessor:
                 
         # Create new connection if pool not full
         if len(self._connection_pool) < self._max_pool_size:
-            conn = AsyncFirehoseSubscribeReposClient()
+            conn = AsyncFirehoseSubscribeReposClient(
+                base_uri=self.service_url,
+                recv_timeout=30.0,
+            )
             self._connection_pool.append(conn)
             return conn
             
@@ -826,6 +833,9 @@ class FirehoseProcessor:
         """
 
         async def on_message_callback(message):
+            if not self._has_received_firehose_message:
+                self._has_received_firehose_message = True
+                print("✅ Firehose connected (first message received)")
             await self._process_firehose_message(message)
 
         async def on_error_callback(error):
@@ -835,7 +845,25 @@ class FirehoseProcessor:
         loops = 0
         while not self._shutdown and (max_loops is None or loops < max_loops):
             try:
+                full_uri = f"{self.service_url}/com.atproto.sync.subscribeRepos"
                 print(f"Attempting to connect to firehose: {self.service_url} (Timeout: 30s)")
+                print(f"Firehose websocket URI: {full_uri}")
+                try:
+                    async with websockets.connect(
+                        full_uri,
+                        open_timeout=10,
+                        close_timeout=0.1,
+                        max_size=1024 * 1024,
+                    ):
+                        pass
+                    print("✅ Firehose websocket handshake succeeded")
+                except Exception as e:
+                    print(f"❌ Firehose websocket handshake failed: {e}")
+                    loops += 1
+                    if not self._shutdown and (max_loops is None or loops < max_loops):
+                        await sleep(self.connection_retry_delay)
+                    continue
+
                 await self.client.start(on_message_callback, on_error_callback)
                 print("Firehose connection closed, attempting to reconnect...")
                 loops += 1
@@ -1416,7 +1444,7 @@ class FirehoseProcessor:
                         'device_type': device_type,
                         'last_active': player.get('last_active')
                     })
-                except Exception as e:
+                except Exception:
                     # Log specific error details
                     # print(f"TEMP_DEBUG: Error processing player_id={player.get('id', 'UNKNOWN')}: {type(e).__name__} - {e}") # Removed TEMP_DEBUG
                     # Keep the continue statement
@@ -1679,6 +1707,12 @@ Examples:
         type=str,
         help='OneSignal App ID (overrides ONESIGNAL_APP_ID env var)'
     )
+
+    parser.add_argument(
+        '--electron-mode',
+        action='store_true',
+        help='Run in Electron app mode (ignored by firehose service)'
+    )
     
     return parser.parse_args()
 
@@ -1755,7 +1789,7 @@ def initialize_clients(dry_run=False, onesignal_app_id_override=None):
             app_id=app_id,
             rest_api_key=rest_api_key,
         )
-        print(f"✅ OneSignal client initialized")
+        print("✅ OneSignal client initialized")
         print(f"   App ID: {app_id[:20]}...{app_id[-4:]}")
     except Exception as e:
         print(f"❌ Failed to initialize OneSignal client: {e}")

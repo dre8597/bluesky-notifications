@@ -564,7 +564,10 @@ async function checkPythonDependencies(pythonPath) {
   console.log('Checking Python dependencies...');
   
   // List of required packages
-  const requiredPackages = ['psutil'];
+  // Note: start.py imports more than psutil. In packaged apps we bundle a
+  // Python runtime and want to fail fast with a clear message if critical
+  // dependencies are missing.
+  const requiredPackages = ['psutil', 'aiohttp', 'websockets', 'prometheus_client'];
   
   for (const pkg of requiredPackages) {
     try {
@@ -577,6 +580,17 @@ async function checkPythonDependencies(pythonPath) {
       console.log(`Python package ${pkg} not found. Attempting to install...`);
       
       try {
+        // If we are running from a bundled runtime inside the app, avoid trying to
+        // mutate the application bundle at runtime. Instead, instruct the user to
+        // rebuild/reinstall with bundled deps.
+        const isBundledRuntime = typeof pythonPath === 'string' && pythonPath.includes(`${path.sep}python-runtime${path.sep}`);
+        if (isBundledRuntime) {
+          throw new Error(
+            `Missing required Python package '${pkg}' in the bundled runtime. ` +
+              `Please rebuild the app after staging Python dependencies.`
+          );
+        }
+
         dialog.showMessageBox({
           type: 'info',
           title: 'Installing Dependencies',
@@ -695,7 +709,20 @@ async function startPython(env) {
     
     pythonProcess.on('close', function(exitCode) {
       console.log(`Python process closed with exit code: ${exitCode}`);
-      
+
+      // When a process fails to spawn, exitCode can be undefined.
+      if (exitCode === undefined) {
+        if (!isShuttingDown) {
+          dialog.showErrorBox(
+            'Python Error',
+            `Failed to start Python process.\n\n` +
+              `Python path: ${env.pythonPath}\n` +
+              `Script path: ${env.startScriptPath}`
+          );
+        }
+        return;
+      }
+
       if (exitCode !== 0) {
         console.error(`Python process exited with non-zero code: ${exitCode}`);
         
@@ -718,28 +745,6 @@ async function startPython(env) {
       if (message.includes('Grafana dashboard is ready')) {
         console.log('Dashboard is ready, loading it now...');
         loadDashboard();
-      }
-    });
-    
-    pythonProcess.on('error', function (err) {
-      console.error('Python Error:', err);
-      dialog.showErrorBox('Python Error', 'Failed to start Python services: ' + err.message);
-    });
-    
-    pythonProcess.on('close', function () {
-      console.log('Python process closed');
-      if (!isShuttingDown) {
-        dialog.showMessageBox({
-          type: 'warning',
-          title: 'Service Stopped',
-          message: 'The backend service has unexpectedly stopped.',
-          buttons: ['Restart', 'Close'],
-          defaultId: 0
-        }).then((result) => {
-          if (result.response === 0) {
-            startBackend();
-          }
-        });
       }
     });
   } catch (err) {

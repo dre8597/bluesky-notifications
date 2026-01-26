@@ -118,10 +118,13 @@ function createMainOrchestrator({
 
     if (safePlatform !== 'darwin') {
       safeSetIsShuttingDown(true);
-      Promise.resolve(stopServices())
+      // Return the promise so tests/callers can await completion.
+      return Promise.resolve(stopServices())
         .catch(err => log?.error?.('Error stopping services:', err))
         .finally(() => app.quit());
     }
+
+    return undefined;
   }
 
   async function onBeforeQuit(event) {

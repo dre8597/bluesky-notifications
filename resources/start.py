@@ -359,8 +359,13 @@ def main():
     else:
         print("Running in standalone mode")
     
-    # Check and install dependencies
-    check_dependencies()
+    # In Electron mode (packaged apps), attempting to run pip installs at runtime is
+    # often undesirable (may be offline and/or the app bundle can be read-only).
+    # We expect dependencies to be preinstalled into the bundled Python runtime.
+    if not is_electron_mode:
+        check_dependencies()
+    else:
+        print("Skipping runtime dependency installation in Electron mode")
     
     # Check if Docker is installed
     if not check_docker():

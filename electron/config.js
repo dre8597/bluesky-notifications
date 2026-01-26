@@ -55,7 +55,26 @@ async function setupPythonEnvironment({
         warnings.push('.python-path exists but is empty; using default python3');
       }
     } else {
-      if (isDev) {
+      // In production, prefer a bundled Python runtime shipped under:
+      //   Resources/python-runtime/<platform>-<arch>/python/...
+      // The prepare script stages this into ./python-runtime for electron-builder.
+      if (!isDev) {
+        const runtimeFolder = `${platform}-${process.arch}`;
+        const bundledRoot = resourcesPath ? path.join(resourcesPath, 'python-runtime', runtimeFolder) : null;
+        const bundledPython = bundledRoot
+          ? (platform === 'win32'
+              ? path.join(bundledRoot, 'python', 'python.exe')
+              : path.join(bundledRoot, 'python', 'bin', 'python3'))
+          : null;
+
+        if (bundledPython && fs.existsSync(bundledPython)) {
+          pythonExecutable = bundledPython;
+          log?.log?.(`Using bundled Python runtime: ${pythonExecutable}`);
+        }
+      }
+
+      // If we didn't resolve a bundled python, fall back to system Python.
+      if (pythonExecutable === 'python3' || isDev) {
         if (platform === 'darwin') {
           try {
             await exec('which python3', { stdio: 'pipe' });
@@ -68,22 +87,6 @@ async function setupPythonEnvironment({
           }
         } else {
           pythonExecutable = platform === 'win32' ? 'python.exe' : 'python3';
-        }
-      } else {
-        const pythonBundlePath = path.join(resourcesPath || '', 'python3', 'python3');
-        if (resourcesPath && fs.existsSync(pythonBundlePath)) {
-          pythonExecutable = pythonBundlePath;
-        } else {
-          if (platform === 'darwin') {
-            try {
-              await exec('which python3', { stdio: 'pipe' });
-              pythonExecutable = 'python3';
-            } catch (error) {
-              pythonExecutable = 'python3';
-            }
-          } else {
-            pythonExecutable = platform === 'win32' ? 'python.exe' : 'python3';
-          }
         }
       }
     }

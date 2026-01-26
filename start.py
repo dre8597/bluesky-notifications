@@ -8,9 +8,9 @@ import platform
 import shutil
 import argparse
 import json
-from pathlib import Path
 import psutil
 import signal
+import asyncio
 
 def check_dependencies():
     """Check if required dependencies are installed and install them if needed."""
@@ -444,12 +444,15 @@ def handle_shutdown(firehose_task, loop, is_electron_mode=False):
         # Wait for the task to be cancelled
         try:
             if not is_electron_mode:  # In Electron mode, we let the main process handle cleanup
-                loop.run_until_complete(firehose_task)
+                if loop and loop.is_running():
+                    loop.call_soon_threadsafe(loop.stop)
+                else:
+                    loop.run_until_complete(firehose_task)
         except asyncio.CancelledError:
             pass
     
     # Close the event loop
-    if loop and loop.is_running():
+    if loop and not loop.is_running():
         loop.close()
     
     # Stop Docker services
@@ -482,8 +485,13 @@ def main():
     else:
         print("Running in standalone mode")
     
-    # Check and install dependencies
-    check_dependencies()
+    # In Electron mode (packaged apps), attempting to run pip installs at runtime is
+    # often undesirable (may be offline and/or the app bundle can be read-only).
+    # We expect dependencies to be preinstalled into the bundled Python runtime.
+    if not is_electron_mode:
+        check_dependencies()
+    else:
+        print("Skipping runtime dependency installation in Electron mode")
     
     # Check if Docker is installed
     if not check_docker():
@@ -511,8 +519,8 @@ def main():
     # Set up signal handlers for graceful shutdown
     def signal_handler(sig, frame):
         print("\nReceived interrupt signal. Shutting down...")
-        handle_shutdown(firehose_task, loop, is_electron_mode)
-        sys.exit(0)
+        if loop:
+            loop.call_soon_threadsafe(loop.stop)
     
     signal.signal(signal.SIGINT, signal_handler)
     
