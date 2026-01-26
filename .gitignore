@@ -11,6 +11,17 @@ __pycache__/
 
 # Node
 node_modules
+.coverage
+coverage_html
+coverage.xml
 dist
+python-runtime/
+.cache/python-runtime/
 *.log
 *.log.**
+# Test coverage output
+coverage/
+
+# Playwright
+/test-results/
+/playwright-report/

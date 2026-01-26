@@ -1,38 +1,32 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, Tray, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn, exec } = require('child_process');
+const { spawn, exec: execCallback } = require('child_process');
 const { execSync } = require('child_process');
+const util = require('util');
+const execPromise = util.promisify(execCallback);
+const exec = execCallback; // For backward compatibility with existing callback-based code
 const os = require('os');
 
-// Add a safer way to check development mode
-let isDev = false;
-try {
-  // First try to require electron-is-dev
-  isDev = require('electron-is-dev');
-  console.log('Using electron-is-dev for development detection:', isDev);
-} catch (err) {
-  console.warn('electron-is-dev not found, falling back to checking process.env.NODE_ENV');
-  
-  // Check for the --dev argument in process.argv
-  const hasDevFlag = process.argv.some(arg => arg === '--dev');
-  if (hasDevFlag) {
-    console.log('--dev flag detected in process.argv');
-    isDev = true;
-  } else {
-    // Check NODE_ENV
-    isDev = process.env.NODE_ENV === 'development';
-    console.log(`Checking NODE_ENV: ${process.env.NODE_ENV}, isDev: ${isDev}`);
-    
-    // Additional check for electron path
-    if (!isDev) {
-      const execPath = process.execPath.toLowerCase();
-      const isElectronDev = execPath.includes('electron') && !execPath.includes('.app');
-      console.log(`Checking execPath: ${execPath}, isElectronDev: ${isElectronDev}`);
-      isDev = isElectronDev;
-    }
-  }
-}
+// Refactored testable modules
+const { determineIsDev, resolveProjectRoot } = require('./platform-utils');
+const { setupPythonEnvironment: setupPythonEnvironmentPure } = require('./config');
+const { createIpcHandlers } = require('./ipc-handlers');
+const { createMainWindow } = require('./create-window');
+const { detectDockerComposeCommandAsync } = require('./backend/docker-compose');
+const { buildPythonArgs, isTruthy } = require('./backend/python-args');
+const { createServiceStatusTracker } = require('./backend/service-status');
+const { processPythonJsonMessage } = require('./backend/python-messages');
+const { createMainOrchestrator } = require('./main-orchestrator');
+
+// Add a safer way to check development mode (DI-friendly)
+const isDev = determineIsDev({
+  requireFn: require,
+  argv: process.argv,
+  env: process.env,
+  execPath: process.execPath,
+  log: console
+});
 
 console.log(`Final development mode determination: ${isDev}`);
 
@@ -47,171 +41,91 @@ let isShuttingDown = false;
 let detectedDockerPath = null; // Store the detected Docker path
 let projectRoot = null; // Will be set when app is ready
 
-// Dashboard URLs
-const GRAFANA_URL = 'http://localhost:3000';
-const STATUS_PAGE_PATH = path.join(__dirname, 'status.html');
+// Track service status (DI-friendly helper)
+const serviceStatusTracker = createServiceStatusTracker({
+  send: (payload) => {
+    if (mainWindow && mainWindow.webContents) {
+      mainWindow.webContents.send('service:status', payload);
+    }
+  },
+  log: console
+});
 
-// Get the actual project root directory
-function getProjectRoot() {
-  // Get the base app path
-  const appPath = app.getAppPath();
-  console.log('Initial app path:', appPath);
-  
-  if (isDev) {
-    // In development mode, use the project root directly
-    console.log('Development mode - Using project root:', appPath);
-    return appPath;
-  }
-  
-  // In production, determine the correct resources path based on platform
-  let resourcesPath;
-  if (process.platform === 'darwin') {
-    // On macOS, handle production paths
-    console.log('Production mode - Checking paths');
-    
-    // Check if we're in the app bundle
-    if (appPath.includes('.app/Contents/Resources')) {
-      // Already in Resources directory
-      resourcesPath = appPath;
-    } else {
-      // If not in a bundle, use the app path + resources subdirectory
-      resourcesPath = path.join(appPath, 'resources');
-      
-      // As a fallback, if that doesn't exist, try the app bundle path
-      if (!fs.existsSync(resourcesPath)) {
-        resourcesPath = path.join(app.getPath('exe'), '..', '..', 'Resources');
-      }
-    }
-  } else {
-    // For other platforms
-    if (process.resourcesPath) {
-      resourcesPath = process.resourcesPath;
-    } else {
-      // Fallback to resources subdirectory
-      resourcesPath = path.join(appPath, 'resources');
-    }
-  }
-  
-  console.log('Final resources path:', resourcesPath);
-  return resourcesPath;
+// IPC registration is defined here so it can capture runtime dependencies.
+function registerIpcHandlers() {
+  const handlers = createIpcHandlers({
+    app,
+    shell,
+    getMainWindow: () => mainWindow,
+    loadDashboard: () => loadDashboard(),
+    restartServices,
+    stopServices,
+    setIsShuttingDown: (v) => {
+      isShuttingDown = v;
+    },
+    log: console
+  });
+
+  Object.entries(handlers).forEach(([channel, handler]) => {
+    ipcMain.on(channel, handler);
+  });
 }
 
-// Set up the environment for Python execution
-function setupPythonEnvironment() {
+// Dashboard URLs
+// Allow tests (and advanced users) to override the dashboard target.
+// In Playwright E2E mode we point this at a local `file://` fixture to avoid
+// depending on Grafana/Docker in CI.
+const GRAFANA_URL = process.env.GRAFANA_URL || 'http://localhost:3000';
+const STATUS_PAGE_PATH = path.join(__dirname, 'status.html');
+
+// Get the actual project root directory (delegates to DI-friendly helper)
+function getProjectRoot() {
+  const appPath = app.getAppPath();
+  console.log('Initial app path:', appPath);
+
+  return resolveProjectRoot({
+    isDev,
+    appPath,
+    platform: process.platform,
+    resourcesPath: process.resourcesPath,
+    exePath: app.getPath('exe'),
+    existsSync: fs.existsSync,
+    join: path.join,
+    log: console
+  });
+}
+
+// Set up the environment for Python execution (delegates to DI-friendly helper)
+async function setupPythonEnvironment() {
   if (!projectRoot) {
     projectRoot = getProjectRoot();
   }
-  
-  // Check for a .python-path file first
-  const pythonPathFile = path.join(projectRoot, '.python-path');
-  let pythonExecutable = 'python3'; // Default fallback
-  console.log(`Initial Python executable value: ${pythonExecutable}`);
-  console.log(`Project root: ${projectRoot}`);
-  console.log(`Python path file: ${pythonPathFile}`);
-  
-  if (fs.existsSync(pythonPathFile)) {
-    // Use the python path stored in the file
-    pythonExecutable = fs.readFileSync(pythonPathFile, 'utf8').trim();
-    console.log(`Using Python from .python-path file: ${pythonExecutable}`);
-  } else {
-    // Determine if we're in development or production
-    if (isDev) {
-      // In development, try to use the system Python
-      if (process.platform === 'darwin') {
-        // On Mac, always try python3 first
-        try {
-          // Check if python3 exists using execSync
-          execSync('which python3', { stdio: 'pipe' });
-          pythonExecutable = 'python3';
-          console.log('Found python3 on macOS, using it as default');
-        } catch (error) {
-          console.log('python3 not found on macOS, falling back to python3');
-          pythonExecutable = 'python3';
-        }
-      } else {
-        pythonExecutable = process.platform === 'win32' ? 'python.exe' : 'python3';
-      }
-    } else {
-      // In production, use the bundled Python (if available) or system Python
-      const pythonBundlePath = path.join(process.resourcesPath, 'python3', 'python3');
-      if (fs.existsSync(pythonBundlePath)) {
-        pythonExecutable = pythonBundlePath;
-      } else {
-        // Fall back to system Python, but try python3 first on macOS
-        if (process.platform === 'darwin') {
-          try {
-            execSync('which python3', { stdio: 'pipe' });
-            pythonExecutable = 'python3';
-          } catch (error) {
-            pythonExecutable = 'python3';
-          }
-        } else {
-          pythonExecutable = process.platform === 'win32' ? 'python.exe' : 'python3';
-        }
-      }
-    }
+
+  const envResult = await setupPythonEnvironmentPure({
+    projectRoot,
+    isDev,
+    platform: process.platform,
+    appPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    fs,
+    path,
+    exec: execPromise,
+    env: process.env,
+    log: console
+  });
+
+  // Preserve original behavior: show dialog on missing start.py in production.
+  if (envResult.errors?.length) {
+    console.error('Python environment errors:', envResult.errors);
+    // Keep UX similar for the most critical error.
+    dialog.showErrorBox('Python Error', envResult.errors.join('\n'));
   }
-  
-  console.log(`Using Python: ${pythonExecutable}`);
-  
-  // Get the app path where start.py is located
-  let startScriptPath;
-  
-  if (isDev) {
-    // In development mode, look for start.py in the resources subdirectory
-    startScriptPath = path.join(app.getAppPath(), 'resources', 'start.py');
-    console.log(`Looking for start.py in development mode at: ${startScriptPath}`);
-  } else {
-    // In production mode, look directly in the resources path
-    startScriptPath = path.join(projectRoot, 'start.py');
-    console.log(`Looking for start.py in production mode at: ${startScriptPath}`);
-  }
-  
-  // If not found, try some fallback locations
-  if (!fs.existsSync(startScriptPath)) {
-    console.warn(`Start script not found at primary location: ${startScriptPath}, trying fallbacks...`);
-    
-    const fallbackPaths = [
-      path.join(app.getAppPath(), 'start.py'),                    // Project root
-      path.join(projectRoot, 'start.py'),                         // Resource root
-      path.join(process.resourcesPath, 'start.py'),              // Electron resources
-      path.join(process.resourcesPath, 'app', 'start.py'),       // Electron packaged app
-      path.join(app.getAppPath(), '..', 'start.py')               // Parent dir
-    ];
-    
-    for (const tryPath of fallbackPaths) {
-      console.log(`Checking fallback path: ${tryPath}`);
-      if (fs.existsSync(tryPath)) {
-        console.log(`Found start.py at fallback location: ${tryPath}`);
-        startScriptPath = tryPath;
-        break;
-      }
-    }
-  }
-  
-  console.log(`Final Start script path: ${startScriptPath}`);
-  
-  if (!fs.existsSync(startScriptPath)) {
-    console.error(`Start script not found at: ${startScriptPath}`);
-    
-    // Log all possible locations we've checked
-    const possiblePaths = [
-      path.join(projectRoot, 'start.py'),
-      path.join(projectRoot, 'resources', 'start.py'),
-      path.join(app.getAppPath(), 'start.py'),
-      path.join(app.getAppPath(), 'resources', 'start.py')
-    ];
-    
-    console.error('Checked the following paths:');
-    possiblePaths.forEach(p => console.error(`- ${p} (exists: ${fs.existsSync(p)})`));
-    
-    dialog.showErrorBox('Python Error', `Could not find start.py at: ${startScriptPath}`);
-  }
-  
+
   return {
-    pythonPath: pythonExecutable,
-    appPath: projectRoot,
-    startScriptPath: startScriptPath
+    pythonPath: envResult.pythonPath,
+    appPath: envResult.appPath,
+    startScriptPath: envResult.startScriptPath,
+    firehoseDryRun: envResult.firehoseDryRun
   };
 }
 
@@ -221,7 +135,7 @@ async function checkDocker() {
   
   // First check Python
   try {
-    const env = setupPythonEnvironment();
+    const env = await setupPythonEnvironment();
     
     const pythonPathFile = path.join(projectRoot, '..', '.python-path');
     let pythonToCheck = env.pythonPath;
@@ -385,196 +299,42 @@ async function checkDocker() {
 
 // Start Python backend and services
 
-// Create the main application window
+// Create the main application window (delegates to factory)
 function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    webPreferences: {
-      nodeIntegration: false,
-      contextIsolation: true,
-      preload: path.join(__dirname, 'preload.js')
+  const { mainWindow: win, tray: createdTray, loadDashboard: loadDash } = createMainWindow({
+    BrowserWindow,
+    Menu,
+    Tray,
+    dialog,
+    shell,
+    app,
+    fs,
+    path,
+    platform: process.platform,
+    baseDir: __dirname,
+    statusPagePath: STATUS_PAGE_PATH,
+    grafanaUrl: GRAFANA_URL,
+    getIsShuttingDown: () => isShuttingDown,
+    setIsShuttingDown: (v) => {
+      isShuttingDown = v;
     },
-    icon: path.join(__dirname, 'assets', 'icons', 
-      process.platform === 'win32' ? 'win/icon.png' : 'mac/icon.png'),
-    show: false
+    stopServices,
+    restartServices,
+    log: console
   });
-  
-  // Load the status page while waiting for services to start
-  mainWindow.loadFile(STATUS_PAGE_PATH);
-  
-  // Show window when ready
-  mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-  });
-  
-  // Handle window close
-  mainWindow.on('close', (event) => {
-    if (!isShuttingDown) {
-      event.preventDefault();
-      dialog.showMessageBox({
-        type: 'question',
-        buttons: ['Yes', 'No', 'Minimize to Tray'],
-        defaultId: 2,
-        title: 'Confirm',
-        message: 'Do you want to quit?',
-        detail: 'This will also stop the backend services.'
-      }).then((result) => {
-        if (result.response === 0) {
-          isShuttingDown = true;
-          stopServices().then(() => {
-            app.quit();
-          });
-        } else if (result.response === 2) {
-          mainWindow.hide();
-        }
-      });
-    }
-  });
-  
-  // Create application menu
-  const template = [
-    {
-      label: 'File',
-      submenu: [
-        {
-          label: 'Reload Dashboard',
-          click: () => loadDashboard()
-        },
-        { type: 'separator' },
-        {
-          label: 'Restart Services',
-          click: () => restartServices()
-        },
-        { type: 'separator' },
-        {
-          label: 'Exit',
-          click: () => {
-            isShuttingDown = true;
-            stopServices().then(() => {
-              app.quit();
-            });
-          }
-        }
-      ]
-    },
-    {
-      label: 'View',
-      submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
-        { role: 'toggleDevTools' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' }
-      ]
-    },
-    {
-      label: 'Help',
-      submenu: [
-        {
-          label: 'Documentation',
-          click: () => shell.openExternal('https://github.com/dre8597/bluesky-notifications/wiki')
-        },
-        {
-          label: 'Report Issue',
-          click: () => shell.openExternal('https://github.com/dre8597/bluesky-notifications/issues')
-        },
-        { type: 'separator' },
-        {
-          label: 'About',
-          click: () => {
-            dialog.showMessageBox({
-              title: 'About Bluesky Notifications Dashboard',
-              message: 'Bluesky Notifications Dashboard',
-              detail: `Version ${app.getVersion()}\n\nA monitoring dashboard for Bluesky notifications service.`,
-              buttons: ['OK'],
-              icon: path.join(__dirname, 'assets', 'icons', 
-                process.platform === 'win32' ? 'win/icon.png' : 'mac/icon.png')
-            });
-          }
-        }
-      ]
-    }
-  ];
-  
-  const menu = Menu.buildFromTemplate(template);
-  Menu.setApplicationMenu(menu);
-  
-  // Create tray icon
-  createTray();
-}
 
-// Create the system tray icon and menu
-function createTray() {
-  try {
-    const iconPath = path.join(__dirname, 'assets', 'icons', 
-      process.platform === 'win32' ? 'win/icon.ico' : 'mac/icon.png');
-    
-    // Check if icon file exists
-    if (!fs.existsSync(iconPath)) {
-      console.warn('Tray icon not found at:', iconPath);
-      return; // Skip tray creation if icon doesn't exist
-    }
-    
-    tray = new Tray(iconPath);
-    tray.setToolTip('Bluesky Notifications Dashboard');
-    
-    const contextMenu = Menu.buildFromTemplate([
-      {
-        label: 'Show Dashboard',
-        click: () => {
-          mainWindow.show();
-        }
-      },
-      {
-        label: 'Restart Services',
-        click: () => restartServices()
-      },
-      { type: 'separator' },
-      {
-        label: 'Quit',
-        click: () => {
-          isShuttingDown = true;
-          stopServices().then(() => {
-            app.quit();
-          });
-        }
-      }
-    ]);
-    
-    tray.setContextMenu(contextMenu);
-    
-    tray.on('click', () => {
-      mainWindow.show();
-    });
-  } catch (err) {
-    console.error('Error creating tray:', err);
-  }
+  mainWindow = win;
+  tray = createdTray;
+
+  // Override local helper so legacy callers still work.
+  loadDashboard = loadDash;
 }
 
 // Load the Grafana dashboard
-function loadDashboard() {
-  if (mainWindow) {
-    console.log('Loading Grafana dashboard URL...');
-    
-    // Add a small delay to ensure Grafana is fully loaded
-    setTimeout(() => {
-      mainWindow.loadURL(GRAFANA_URL);
-      
-      // Add a retry mechanism in case the first load attempt fails
-      mainWindow.webContents.on('did-fail-load', () => {
-        console.log('Failed to load Grafana dashboard, retrying...');
-        setTimeout(() => {
-          mainWindow.loadURL(GRAFANA_URL);
-        }, 2000);
-      });
-    }, 1000);
-  }
-}
+// NOTE: This is reassigned by createWindow() to the implementation from create-window.js
+let loadDashboard = function loadDashboardPlaceholder() {
+  // no-op until window is created
+};
 
 // Restart all services
 async function restartServices() {
@@ -645,136 +405,61 @@ async function stopServices() {
   });
 }
 
-// App ready event
-app.whenReady().then(() => {
-  // Debug environment
-  console.log('=== ENVIRONMENT DEBUG ===');
-  console.log('Platform:', process.platform);
-  console.log('Current working directory:', process.cwd());
-  console.log('__dirname:', __dirname);
-  console.log('app.getAppPath():', app.getAppPath());
-  console.log('app.getPath(\'exe\'):', app.getPath('exe'));
-  console.log('app.getPath(\'userData\'):', app.getPath('userData'));
-  console.log('process.resourcesPath:', process.resourcesPath);
-  console.log('=== END ENVIRONMENT DEBUG ===');
-  
-  // Check for resources directory
-  const resourcesDir = path.join(app.getAppPath(), 'resources');
-  console.log(`Checking for resources directory at: ${resourcesDir}`);
-  if (fs.existsSync(resourcesDir)) {
-    console.log('Resources directory exists. Contents:');
-    try {
-      const files = fs.readdirSync(resourcesDir);
-      files.forEach(file => console.log(`- ${file}`));
-    } catch (err) {
-      console.error('Error reading resources directory:', err);
-    }
-  } else {
-    console.warn('Resources directory not found!');
-  }
-  
-  // Initialize paths
-  projectRoot = getProjectRoot();
-  console.log('Project root directory:', projectRoot);
-  
-  createWindow();
-  startBackend();
-  
-  app.on('activate', function () {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
-});
-
-// App will quit when all windows are closed (except on macOS)
-app.on('window-all-closed', function () {
-  if (process.platform !== 'darwin') {
-    isShuttingDown = true;
-    stopServices().then(() => {
-      app.quit();
-    });
-  }
-});
-
-// Handle macOS dock click
-app.on('activate', function () {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
-});
-
-// Clean shutdown
-app.on('before-quit', async (event) => {
-  if (!isShuttingDown) {
-    event.preventDefault();
-    isShuttingDown = true;
-    await stopServices();
-    app.quit();
-  }
-});
+// App lifecycle wiring extracted to a DI-friendly module for unit testing.
+createMainOrchestrator({
+  app,
+  BrowserWindow,
+  fs,
+  path,
+  platform: process.platform,
+  env: process.env,
+  dirname: __dirname,
+  getIsShuttingDown: () => isShuttingDown,
+  setIsShuttingDown: (v) => {
+    isShuttingDown = v;
+  },
+  getProjectRoot,
+  setProjectRoot: (v) => {
+    projectRoot = v;
+  },
+  createWindow,
+  registerIpcHandlers,
+  startBackend,
+  stopServices,
+  log: console
+}).start();
 
 // IPC events for renderer process communication could be added here 
 
-// Process JSON messages from Python
+// Process JSON messages from Python (delegates to pure module)
 function processJsonMessage(jsonMessage) {
   console.log('Processing message from Python:', jsonMessage);
-  
-  if (jsonMessage.status) {
-    // Send status updates to the renderer process
-    if (mainWindow && mainWindow.webContents) {
-      mainWindow.webContents.send('app:status', jsonMessage);
-    }
-    
-    switch (jsonMessage.status) {
-      case 'PYTHON_STARTED':
-        console.log('Python backend started successfully');
-        updateServiceStatus('python', true);
-        break;
-        
-      case 'SERVICES_READY':
-        console.log('All services are ready, loading dashboard...');
-        updateServiceStatus('services', true);
-        // Give it a moment for everything to fully initialize
-        setTimeout(() => {
-          loadDashboard();
-        }, 2000);
-        break;
-        
-      case 'ERROR':
-        console.error('Error from Python:', jsonMessage.message);
-        if (mainWindow && mainWindow.webContents) {
-          mainWindow.webContents.send('app:error', {
-            message: jsonMessage.message || 'Unknown error occurred'
-          });
-        }
-        break;
-        
-      default:
-        console.log('Unknown status from Python:', jsonMessage.status);
-    }
-  }
-}
 
-// Track service status
-let serviceStatus = {
-  python: false,
-  docker: false,
-  services: false
-};
-
-function updateServiceStatus(service, status) {
-  serviceStatus[service] = status;
-  
-  // Send updated status to renderer
-  if (mainWindow && mainWindow.webContents) {
-    mainWindow.webContents.send('service:status', {
-      service: service,
-      status: status,
-      allServices: serviceStatus
-    });
-  }
+  processPythonJsonMessage({
+    jsonMessage,
+    sendAppStatus: (payload) => {
+      if (mainWindow && mainWindow.webContents) {
+        mainWindow.webContents.send('app:status', payload);
+      }
+    },
+    sendAppError: (payload) => {
+      if (mainWindow && mainWindow.webContents) {
+        mainWindow.webContents.send('app:error', payload);
+      }
+    },
+    updateServiceStatus: (service, status) => serviceStatusTracker.update(service, status),
+    scheduleLoadDashboard: () => {
+      setTimeout(() => {
+        loadDashboard();
+      }, 2000);
+    },
+    log: console
+  });
 }
 
 // New function to start backend
 async function startBackend() {
-  const env = setupPythonEnvironment();
+  const env = await setupPythonEnvironment();
   console.log(`Starting backend with Python at: ${env.pythonPath}`);
   
   // Check if Docker is installed
@@ -783,34 +468,14 @@ async function startBackend() {
     return;
   }
   
-  // Function to determine the best docker compose command
-  const getBestDockerComposeCommand = async () => {
-    // Try 'docker compose' first
-    try {
-      console.log(`[getBestDockerComposeCommand] Trying: 'docker compose version'`);
-      execSync('docker compose version', { stdio: 'ignore' });
-      console.log('Using new docker compose syntax');
-      return { command: 'docker', args: ['compose', 'up', '-d'] };
-    } catch (err) {
-      console.warn(`Failed 'docker compose version': ${err.message}`); // Log failure reason
-      // If that fails, try 'docker-compose'
-      try {
-        console.log(`[getBestDockerComposeCommand] Trying: 'docker-compose --version'`);
-        execSync('docker-compose --version', { stdio: 'ignore' });
-        console.log('Using legacy docker-compose syntax');
-        return { command: 'docker-compose', args: ['up', '-d'] };
-      } catch (composeErr) {
-        console.warn(`Failed 'docker-compose --version': ${composeErr.message}`); // Log failure reason
-        // Construct a more informative error message including the PATH used
-        let pathUsed = process.env.PATH || 'Not Set'; // Report the default PATH
-        throw new Error(`Could not find a working Docker Compose command (docker compose or docker-compose) using system PATH: ${pathUsed}\n\nUnderlying error for 'docker-compose': ${composeErr.message}`); // Include underlying error
-      }
-    }
-  };
+  // Determine the best docker compose command (delegates to pure/DI-friendly helper)
 
   try {
-    // getBestDockerComposeCommand now contains internal logging and env setup for its checks
-    const { command, args } = await getBestDockerComposeCommand();
+    const { command, args } = await detectDockerComposeCommandAsync({
+      spawn,
+      env: process.env,
+      log: console
+    });
 
     // Log the final command details before spawning
     console.log(`[Docker Spawn] Spawning final command: '${command}'`);
@@ -873,12 +538,12 @@ async function startBackend() {
       } else if (code === 0) {
         // Docker started successfully
         console.log('Docker services started successfully');
-        updateServiceStatus('docker', true);
+        serviceStatusTracker.update('docker', true);
       }
       // You might want to send an IPC message here to status.html indicating success/failure based on 'code' and 'dockerProcess.hasFailed'
       // e.g., mainWindow.webContents.send('docker-status', { success: code === 0 && !dockerProcess.hasFailed });
     });
-  } catch (err) { // Catches the detailed error from getBestDockerComposeCommand if both checks failed
+  } catch (err) {
     console.error('Failed to determine or start Docker Compose command:', err);
     dialog.showErrorBox(
       'Docker Compose Error',
@@ -899,7 +564,10 @@ async function checkPythonDependencies(pythonPath) {
   console.log('Checking Python dependencies...');
   
   // List of required packages
-  const requiredPackages = ['psutil'];
+  // Note: start.py imports more than psutil. In packaged apps we bundle a
+  // Python runtime and want to fail fast with a clear message if critical
+  // dependencies are missing.
+  const requiredPackages = ['psutil', 'aiohttp', 'websockets', 'prometheus_client'];
   
   for (const pkg of requiredPackages) {
     try {
@@ -912,6 +580,17 @@ async function checkPythonDependencies(pythonPath) {
       console.log(`Python package ${pkg} not found. Attempting to install...`);
       
       try {
+        // If we are running from a bundled runtime inside the app, avoid trying to
+        // mutate the application bundle at runtime. Instead, instruct the user to
+        // rebuild/reinstall with bundled deps.
+        const isBundledRuntime = typeof pythonPath === 'string' && pythonPath.includes(`${path.sep}python-runtime${path.sep}`);
+        if (isBundledRuntime) {
+          throw new Error(
+            `Missing required Python package '${pkg}' in the bundled runtime. ` +
+              `Please rebuild the app after staging Python dependencies.`
+          );
+        }
+
         dialog.showMessageBox({
           type: 'info',
           title: 'Installing Dependencies',
@@ -961,12 +640,14 @@ async function startPython(env) {
   // Ensure we have a valid working directory
   const workingDir = fs.existsSync(scriptDir) ? scriptDir : process.resourcesPath || os.tmpdir();
   
-  // Build Python arguments
-  const pyArgs = ['--electron-mode'];
-  
-  // Check for dry-run mode via environment variable
-  if (process.env.FIREHOSE_DRY_RUN === '1' || process.env.FIREHOSE_DRY_RUN === 'true') {
-    pyArgs.push('--dry-run');
+  // Build Python arguments (no direct process.env reads)
+  const pyArgs = buildPythonArgs({
+    electronMode: true,
+    firehoseDryRun: env.firehoseDryRun
+  });
+
+  // Preserve previous log message when enabled.
+  if (isTruthy(env.firehoseDryRun)) {
     console.log('🔧 Dry-run mode enabled via FIREHOSE_DRY_RUN environment variable');
   }
   
@@ -1028,7 +709,20 @@ async function startPython(env) {
     
     pythonProcess.on('close', function(exitCode) {
       console.log(`Python process closed with exit code: ${exitCode}`);
-      
+
+      // When a process fails to spawn, exitCode can be undefined.
+      if (exitCode === undefined) {
+        if (!isShuttingDown) {
+          dialog.showErrorBox(
+            'Python Error',
+            `Failed to start Python process.\n\n` +
+              `Python path: ${env.pythonPath}\n` +
+              `Script path: ${env.startScriptPath}`
+          );
+        }
+        return;
+      }
+
       if (exitCode !== 0) {
         console.error(`Python process exited with non-zero code: ${exitCode}`);
         
@@ -1051,28 +745,6 @@ async function startPython(env) {
       if (message.includes('Grafana dashboard is ready')) {
         console.log('Dashboard is ready, loading it now...');
         loadDashboard();
-      }
-    });
-    
-    pythonProcess.on('error', function (err) {
-      console.error('Python Error:', err);
-      dialog.showErrorBox('Python Error', 'Failed to start Python services: ' + err.message);
-    });
-    
-    pythonProcess.on('close', function () {
-      console.log('Python process closed');
-      if (!isShuttingDown) {
-        dialog.showMessageBox({
-          type: 'warning',
-          title: 'Service Stopped',
-          message: 'The backend service has unexpectedly stopped.',
-          buttons: ['Restart', 'Close'],
-          defaultId: 0
-        }).then((result) => {
-          if (result.response === 0) {
-            startBackend();
-          }
-        });
       }
     });
   } catch (err) {

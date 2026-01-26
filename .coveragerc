@@ -1,0 +1,34 @@
+[run]
+branch = True
+source =
+    functions/firehose
+omit =
+    */venv/*
+    */__pycache__/*
+    */dist/*
+    */resources/*
+    */node_modules/*
+    */.git/*
+    */.mypy_cache/*
+    */.pytest_cache/*
+    */test_*.py
+    */tests/*
+    start.py
+    minimal_firehose_test.py
+
+[report]
+precision = 2
+show_missing = True
+fail_under = 80
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
+    if __name__ == "__main__":
+    raise NotImplementedError
+    @abstractmethod
+
+[xml]
+output = coverage.xml
+
+[html]
+directory = coverage_html

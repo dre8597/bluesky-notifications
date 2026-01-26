@@ -7,14 +7,25 @@
     "start": "node start-detect.js",
     "dev": "node start-detect.js --dev",
     "build": "node build-detect.js",
-    "build:win": "electron-builder --win",
-    "build:mac": "electron-builder --mac --x64",
-    "build:mac-arm": "electron-builder --mac --arm64",
-    "build:universal-mac": "electron-builder --mac --universal",
+    "build:win": "npm run prebuild:win && electron-builder --win",
+    "build:mac": "npm run prebuild:mac && electron-builder --mac --x64",
+    "build:mac-arm": "npm run prebuild:mac-arm && electron-builder --mac --arm64",
+    "build:universal-mac": "npm run prebuild:universal-mac && electron-builder --mac --universal",
+    "prepare:python-runtime": "node scripts/prepare-python-runtime.js",
+    "prebuild:win": "node scripts/prepare-python-runtime.js --platform win32 --arch x64",
+    "prebuild:mac": "node scripts/prepare-python-runtime.js --platform darwin --arch x64",
+    "prebuild:mac-arm": "node scripts/prepare-python-runtime.js --platform darwin --arch arm64",
+    "prebuild:universal-mac": "node scripts/prepare-python-runtime.js --platform darwin --arch x64 --also-arch arm64",
     "test-build": "node test-build.js",
     "fix-icons": "node fix-icons.js",
     "check-env": "node check-environment.js",
     "debug": "node debug-start.js",
+    "e2e": "playwright test",
+    "e2e:install": "playwright install --with-deps",
+    "ci:test": "npm run test:coverage && python -m coverage run -m unittest discover -s functions/firehose -p 'test_*.py' && python -m coverage report --fail-under=80",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "postinstall": "electron-builder install-app-deps"
   },
   "author": "",
@@ -24,11 +35,15 @@
     "python-shell": "^5.0.0"
   },
   "devDependencies": {
+    "@vitest/coverage-v8": "^4.0.18",
+    "@playwright/test": "^1.49.0",
+    "playwright": "^1.49.0",
     "canvas": "^3.1.0",
     "electron": "^35.7.5",
     "electron-builder": "^24.13.3",
     "node-fetch": "^2.7.0",
-    "png-to-ico": "^2.1.8"
+    "png-to-ico": "^2.1.8",
+    "vitest": "^4.0.18"
   },
   "build": {
     "appId": "com.bluesky.notifications",
@@ -56,6 +71,13 @@
       {
         "from": "resources",
         "to": "resources",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "python-runtime",
+        "to": "python-runtime",
         "filter": [
           "**/*"
         ]
