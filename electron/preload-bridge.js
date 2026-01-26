@@ -46,7 +46,22 @@ function createPreloadApi({ ipcRenderer } = {}) {
 
     // Open links in browser
     openExternal: (url) => {
-      api.send('open-external', url);
+      if (typeof url !== 'string') {
+        console.error('openExternal: url must be a string');
+        return false;
+      }
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          console.error(`openExternal: protocol "${parsed.protocol}" not allowed. Only http: and https: are permitted.`);
+          return false;
+        }
+        api.send('open-external', url);
+        return true;
+      } catch (err) {
+        console.error('openExternal: invalid URL', err);
+        return false;
+      }
     }
   };
 

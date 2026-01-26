@@ -33,15 +33,18 @@ function createIpcHandlers({
       }
     },
 
-    'app:reload': () => {
+    'app:reload': async () => {
       try {
         // Prefer reloading Grafana, but fall back to a hard reload.
         if (typeof loadDashboard === 'function') {
-          loadDashboard();
+          await loadDashboard();
           return;
         }
         const win = safeGetMainWindow();
-        win?.reload?.();
+        const reload = win?.reload;
+        if (typeof reload === 'function') {
+          await Promise.resolve(reload.call(win));
+        }
       } catch (err) {
         log?.error?.('app:reload handler failed:', err);
       }

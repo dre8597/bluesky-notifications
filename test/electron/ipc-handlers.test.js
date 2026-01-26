@@ -19,13 +19,15 @@ describe('electron/ipc-handlers', () => {
     handlers['open-external'](null, 'file:///etc/passwd');
     handlers['open-external'](null, 'javascript:alert(1)');
     handlers['open-external'](null, 'https://example.com');
+    handlers['open-external'](null, 'http://example.com');
 
-    expect(shell.openExternal).toHaveBeenCalledTimes(1);
+    expect(shell.openExternal).toHaveBeenCalledTimes(2);
     expect(shell.openExternal).toHaveBeenCalledWith('https://example.com');
+    expect(shell.openExternal).toHaveBeenCalledWith('http://example.com');
   });
 
-  it('app:reload prefers loadDashboard if provided', () => {
-    const loadDashboard = vi.fn();
+  it('app:reload prefers loadDashboard if provided', async () => {
+    const loadDashboard = vi.fn(async () => undefined);
     const win = { reload: vi.fn() };
 
     const handlers = createIpcHandlers({
@@ -39,14 +41,14 @@ describe('electron/ipc-handlers', () => {
       log: { error: vi.fn() }
     });
 
-    handlers['app:reload']();
+    await handlers['app:reload']();
 
     expect(loadDashboard).toHaveBeenCalledTimes(1);
     expect(win.reload).not.toHaveBeenCalled();
   });
 
-  it('app:reload falls back to window.reload when loadDashboard missing', () => {
-    const win = { reload: vi.fn() };
+  it('app:reload falls back to window.reload when loadDashboard missing', async () => {
+    const win = { reload: vi.fn(() => undefined) };
 
     const handlers = createIpcHandlers({
       app: { quit: vi.fn() },
@@ -59,7 +61,7 @@ describe('electron/ipc-handlers', () => {
       log: { error: vi.fn() }
     });
 
-    handlers['app:reload']();
+    await handlers['app:reload']();
     expect(win.reload).toHaveBeenCalledTimes(1);
   });
 

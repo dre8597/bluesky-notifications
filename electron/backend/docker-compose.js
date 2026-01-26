@@ -93,24 +93,24 @@ async function detectDockerComposeCommandAsync({ spawn, env, log = console } = {
 
   // Try 'docker compose' first.
   try {
-    log?.log?.("[detectDockerComposeCommand] Trying: 'docker compose version'");
+    log?.log?.("[detectDockerComposeCommandAsync] Trying: 'docker compose version'");
     await runSpawn(spawn, 'docker', ['compose', 'version'], options);
-    log?.log?.('Using new docker compose syntax');
+    log?.log?.('[detectDockerComposeCommandAsync] Using new docker compose syntax');
     return { command: 'docker', args: ['compose', 'up', '-d'] };
   } catch (err) {
     const errMsg = err?.message || String(err);
-    log?.warn?.(`Failed 'docker compose version': ${errMsg}`);
+    log?.warn?.(`[detectDockerComposeCommandAsync] Failed 'docker compose version': ${errMsg}`);
   }
 
   // Fall back to legacy docker-compose.
   try {
-    log?.log?.("[detectDockerComposeCommand] Trying: 'docker-compose --version'");
+    log?.log?.("[detectDockerComposeCommandAsync] Trying: 'docker-compose --version'");
     await runSpawn(spawn, 'docker-compose', ['--version'], options);
-    log?.log?.('Using legacy docker-compose syntax');
+    log?.log?.('[detectDockerComposeCommandAsync] Using legacy docker-compose syntax');
     return { command: 'docker-compose', args: ['up', '-d'] };
   } catch (composeErr) {
     const errMsg = composeErr?.message || String(composeErr);
-    log?.warn?.(`Failed 'docker-compose --version': ${errMsg}`);
+    log?.warn?.(`[detectDockerComposeCommandAsync] Failed 'docker-compose --version': ${errMsg}`);
     const pathUsed = env?.PATH ?? process.env.PATH ?? 'Not Set';
     throw new Error(
       `Could not find a working Docker Compose command (docker compose or docker-compose) using system PATH: ${pathUsed}\n\nUnderlying error for 'docker-compose': ${errMsg}`

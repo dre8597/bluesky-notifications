@@ -119,7 +119,7 @@ __pycache__/           # Python bytecode cache
 *.log                  # Log files
 docker-compose.yml     # Infrastructure-as-code (validated via E2E)
 grafana/, prometheus/  # Monitoring config (validated via deployment)
-resources/             # Packaged artifacts (see Section 3.2)
+resources/             # Packaged artifacts (packaged duplicates of in-repo code)
 ```
 
 ### 3.2 Justified Exclusions (Must Be Documented)
@@ -127,17 +127,6 @@ resources/             # Packaged artifacts (see Section 3.2)
 These exclusions require **explicit inline comments** with justification:
 
 #### Duplicate/Packaged Files
-- **`resources/start.py`**: This is a **copy** of the root `start.py` packaged by electron-builder for distribution. It is NOT tested directly.
-  - **Rationale:** Testing the original `start.py` already covers this code. The packaged copy is validated via E2E/smoke tests.
-  - **Coverage Rule:** Exclude `resources/start.py` from Python coverage via `.coveragerc`:
-    ```ini
-    [run]
-    omit =
-        resources/*
-        */resources/*
-    ```
-
-#### Unreachable/Platform-Specific Branches
 - **Electron OS Detection**: Code like `if (process.platform === 'darwin')` may have unreachable branches in single-platform CI.
   - **Allowed Annotation:** `/* istanbul ignore next */` ONLY when:
     1. The branch is provably unreachable in CI (e.g., macOS-only code in Linux CI)
@@ -157,7 +146,7 @@ These exclusions require **explicit inline comments** with justification:
 
 ---
 
-## 3.3 Coverage Baseline Report (Step 1)
+## 4. Coverage Baseline Report (Step 1)
 
 **Baseline Date:** 2026-01-25  
 **Milestone:** Post-tooling setup, pre-test-writing
@@ -210,7 +199,7 @@ npm run test:coverage  # or: bun run test:coverage
 
 **Test Command:**
 ```bash
-coverage run -m unittest discover -s functions/firehose -p "test_*.py" && coverage report --fail-under=80
+coverage run -m unittest discover -s functions/firehose -p "test_*.py" && coverage report
 ```
 
 **Overall Coverage:**
@@ -255,7 +244,7 @@ Based on the baseline assessment, the following thresholds are **realistic and a
 
 | Module Category          | Target Lines | Target Branches | Notes                                      |
 |--------------------------|--------------|-----------------|-------------------------------------------|
-| `electron/preload.js`    | ≥ 95%        | ≥ 95%           | **Critical security surface** (whitelist) |
+| `electron/preload.js`    | ≥ 95%        | ≥ 95%           | **Critical security surface** (aspirational until per-file enforcement exists) |
 | Extracted pure modules   | ≥ 90%        | ≥ 85%           | Pure functions easy to test               |
 | Entry scripts (refactor) | ≥ 85%        | ≥ 75%           | Main logic extracted, orchestration thin  |
 | Electron main glue       | ≥ 60%        | ≥ 50%           | Some lifecycle code unreachable in tests  |
@@ -272,10 +261,12 @@ Based on the baseline assessment, the following thresholds are **realistic and a
 
 **Overall Project Thresholds (Milestone B: Post-Step 5):**
 
-| Metric      | Target | Rationale                                                    |
-|-------------|--------|--------------------------------------------------------------|
-| Lines       | 80%    | Focus on core firehose logic and start.py orchestration     |
-| Branches    | (reported)* | Tracked for metrics, not enforced as a gate            |
+| Metric      | Target      | Rationale                                                    |
+|-------------|-------------|--------------------------------------------------------------|
+| Lines       | 80%         | Focus on core firehose logic and start.py orchestration     |
+| Branches    | (reported)* | Tracked for metrics, not enforced as a gate                 |
+
+*\* Reported for visibility but not enforced as a CI gate.*
 
 **Per-File Target Thresholds:**
 
@@ -287,7 +278,7 @@ Based on the baseline assessment, the following thresholds are **realistic and a
 
 ---
 
-## 4. Milestone-Based Coverage Thresholds
+## 5. Milestone-Based Coverage Thresholds
 
 Coverage requirements **ratchet up** over time. Each milestone locks in a minimum threshold that cannot decrease.
 
@@ -299,10 +290,10 @@ Coverage requirements **ratchet up** over time. Each milestone locks in a minimu
 |------------|--------------|-----------|-------------------------------------------|
 | JavaScript | Lines        | ≥ 80%     | Overall project average                   |
 | JavaScript | Branches     | ≥ 75%     | Overall project average                   |
-| JavaScript | Preload      | ≥ 95%     | Critical security surface (whitelist)     |
+| JavaScript | Preload      | ≥ 95%     | Critical security surface (aspirational until per-file enforcement exists) |
 | Python     | N/A          | N/A       | Deferred to Milestone B                   |
 
-**Enforcement:** Vitest `coverage.lines: 80, coverage.branches: 75` in `vitest.config.js`
+**Enforcement:** Vitest `lines: 80, branches: 75` in `vitest.config.js`
 
 ### Milestone B: Post-Python Tests (After Step 5)
 **Target Date:** End of Step 5  
@@ -350,9 +341,9 @@ Coverage requirements **ratchet up** over time. Each milestone locks in a minimu
 
 ---
 
-## 5. Coverage Computation Guidelines
+## 6. Coverage Computation Guidelines
 
-### 5.1 JavaScript Coverage
+### 6.1 JavaScript Coverage
 
 **Tool:** Vitest with `@vitest/coverage-v8`
 
@@ -389,7 +380,7 @@ export default {
 - **Enforcement:** Future per-file thresholds (e.g., `preload.js` ≥95%) require a separate custom check or Vitest plugin as thresholds are currently global.
 - **Failure Behavior:** If ANY threshold is not met, `vitest --coverage` exits with code 1.
 
-### 5.2 Python Coverage
+### 6.2 Python Coverage
 
 **Tool:** `coverage.py`
 
@@ -430,9 +421,9 @@ directory = coverage_html
 
 ---
 
-## 6. Running Tests Locally
+## 7. Running Tests Locally
 
-### 6.1 JavaScript/TypeScript Tests
+### 7.1 JavaScript/TypeScript Tests
 
 **Run all tests:**
 ```bash
@@ -454,7 +445,7 @@ Coverage reports will be generated in:
 - `coverage/` directory (HTML report)
 - `coverage/lcov.info` (for CI tools)
 
-### 6.2 Python Tests
+### 7.2 Python Tests
 
 **Run all Python tests:**
 ```bash
@@ -472,7 +463,7 @@ python -m coverage html
 # Open coverage_html/index.html in a browser
 ```
 
-### 6.3 Electron E2E Tests (Playwright)
+### 7.3 Electron E2E Tests (Playwright)
 
 **Install Playwright browsers (one-time setup):**
 ```bash
@@ -493,7 +484,7 @@ This will run JS coverage tests AND Python coverage tests in sequence, enforcing
 
 ---
 
-## 7. Test Execution Strategy
+## 8. Test Execution Strategy
 
 **What Runs on Every PR:**
 - ✅ **JavaScript Unit Tests** (`bun run test`)
@@ -513,7 +504,7 @@ This will run JS coverage tests AND Python coverage tests in sequence, enforcing
 **Duration Target:** < 2 minutes total  
 **Blocking:** PR cannot merge if ANY of these fail
 
-### 7.1 PR CI (Fast Tests)
+### 8.1 PR CI (Fast Tests)
 
 **What Runs Separately (NOT blocking PRs):**
 - 🌙 **Electron E2E Tests** (Playwright + Electron)
@@ -532,9 +523,9 @@ This will run JS coverage tests AND Python coverage tests in sequence, enforcing
 
 ---
 
-## 8. Handling Coverage Regressions
+## 9. Handling Coverage Regressions
 
-### 8.1 PR Introduces Coverage Drop
+### 9.1 PR Introduces Coverage Drop
 
 **Scenario:** A PR adds new code but does NOT add tests, causing coverage to drop below threshold.
 
@@ -545,7 +536,7 @@ This will run JS coverage tests AND Python coverage tests in sequence, enforcing
    - Add a justified exclusion (e.g., `/* istanbul ignore next: Packaging-only */`) with reviewer approval
 3. PR cannot merge until coverage gate passes
 
-### 8.2 Global Coverage Increase
+### 9.2 Global Coverage Increase
 
 **Scenario:** A developer adds tests that INCREASE coverage significantly (e.g., 80% → 92%).
 
@@ -556,7 +547,7 @@ This will run JS coverage tests AND Python coverage tests in sequence, enforcing
 2. Update this document (Section 4) to reflect new baseline
 3. PR description notes: "Increases coverage floor from 80% → 90%"
 
-### 8.3 Removing Dead Code
+### 9.3 Removing Dead Code
 
 **Scenario:** Deleting untested code increases coverage percentage.
 
@@ -567,9 +558,9 @@ This will run JS coverage tests AND Python coverage tests in sequence, enforcing
 
 ---
 
-## 9. Tool-Specific Notes
+## 10. Tool-Specific Notes
 
-### 9.1 Vitest Coverage (JavaScript)
+### 10.1 Vitest Coverage (JavaScript)
 
 **Ignoring Specific Lines:**
 ```javascript
@@ -593,7 +584,7 @@ Add to `vitest.config.js`:
 exclude: ['path/to/generated-file.js']
 ```
 
-### 9.2 Coverage.py (Python)
+### 10.2 Coverage.py (Python)
 
 **Ignoring Specific Lines:**
 ```python
@@ -615,9 +606,9 @@ omit = path/to/generated_file.py
 
 ---
 
-## 10. Enforcement and Review
+## 11. Enforcement and Review
 
-### 10.1 Automated Enforcement
+### 11.1 Automated Enforcement
 
 | Stage          | Enforcer                  | Blocks Merge? | Threshold                     |
 |----------------|---------------------------|---------------|-------------------------------|
@@ -626,7 +617,7 @@ omit = path/to/generated_file.py
 | Pre-Merge      | Branch protection rule    | **Yes**       | Requires "Tests" check pass   |
 | Nightly E2E    | GitHub Actions (cron)     | No            | Reports failures, no block    |
 
-### 10.2 Manual Review
+### 11.2 Manual Review
 
 **Reviewer Checklist for Coverage Changes:**
 - [ ] If coverage decreased: Are new exclusions justified?
@@ -641,16 +632,16 @@ omit = path/to/generated_file.py
 
 ---
 
-## 11. Future Improvements
+## 12. Future Improvements
 
-### 11.1 Planned Enhancements (Post-Milestone C)
+### 12.1 Planned Enhancements (Post-Milestone C)
 
 - **Mutation Testing:** Integrate Stryker (JS) or `mutmut` (Python) to verify test quality
 - **Diff Coverage:** Only enforce coverage on changed lines (via `diff-cover`)
 - **Per-Module Thresholds:** Stricter thresholds for critical modules (e.g., `preload.js` 100%, `start.py` 95%)
 - **Visual Coverage Reports:** Publish HTML coverage reports to GitHub Pages
 
-### 11.2 Known Gaps (To Be Addressed)
+### 12.2 Known Gaps (To Be Addressed)
 
 - **Electron E2E Coverage:** Currently not measured (E2E tests validate behavior but don't contribute to unit coverage)
   - **Plan:** Instrument packaged app with coverage collector (complex, deferred to 2026 Q2)
@@ -660,7 +651,7 @@ omit = path/to/generated_file.py
 
 ---
 
-## 12. References
+## 13. References
 
 - **Vitest Documentation:** https://vitest.dev/guide/coverage.html
 - **Coverage.py Documentation:** https://coverage.readthedocs.io/
@@ -670,7 +661,7 @@ omit = path/to/generated_file.py
 
 ---
 
-## 13. Changelog
+## 14. Changelog
 
 | Date       | Version | Author           | Changes                                      |
 |------------|---------|------------------|---------------------------------------------|
