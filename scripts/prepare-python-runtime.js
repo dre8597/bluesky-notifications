@@ -137,8 +137,21 @@ function downloadFile(url, destPath, depth = 0) {
       }
 
       if (res.statusCode !== 200) {
-        file.close();
-        if (!settled) { settled = true; reject(new Error(`Download failed HTTP ${res.statusCode}: ${url}`)); }
+        // Non-200 response: ensure we don't leave a partially written file on disk.
+        // Drain response to allow the underlying socket to be reused/closed cleanly.
+        res.resume?.();
+
+        file.close(() => {
+          fs.unlink(destPath, (unlinkErr) => {
+            if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+              console.warn(`[downloadFile] Warning: failed to unlink partial file: ${unlinkErr.message}`);
+            }
+            if (!settled) {
+              settled = true;
+              reject(new Error(`Download failed HTTP ${res.statusCode}: ${url}`));
+            }
+          });
+        });
         return;
       }
       res.pipe(file);
