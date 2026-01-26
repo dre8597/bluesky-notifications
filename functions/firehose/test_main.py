@@ -93,6 +93,21 @@ class TestClientInitialization(unittest.TestCase):
             self.assertTrue(firehose_main.DRY_RUN, "DRY_RUN global should be True")
         except Exception as e:
             self.fail(f"Dry-run mode should not require OneSignal env vars, but raised: {e}")
+
+    def test_dry_run_atproto_init_failure_is_handled(self):
+        # Cover the error branch in dry-run when AtProto client init fails.
+        with patch('functions.firehose.main.AtprotoClient', side_effect=RuntimeError('boom')):
+            onesignal_client, atproto_client, app_id = firehose_main.initialize_clients(dry_run=True)
+            self.assertIsNone(onesignal_client)
+            self.assertIsNone(app_id)
+            self.assertIsNone(atproto_client)
+
+    def test_dry_run_atproto_client_none_is_handled(self):
+        with patch('functions.firehose.main.AtprotoClient', None):
+            onesignal_client, atproto_client, app_id = firehose_main.initialize_clients(dry_run=True)
+            self.assertIsNone(onesignal_client)
+            self.assertIsNone(app_id)
+            self.assertIsNone(atproto_client)
     
     def test_normal_mode_missing_rest_api_key(self):
         """Test that normal mode fails when ONESIGNAL_REST_API_KEY is missing."""
@@ -143,6 +158,17 @@ class TestClientInitialization(unittest.TestCase):
             self.assertEqual(app_id, 'test-app-id')
             self.assertFalse(firehose_main.DRY_RUN)
             self.assertEqual(firehose_main.ONESIGNAL_APP_ID, 'test-app-id')
+
+            # Cover the exception path when the OneSignal client constructor fails
+            mock_onesignal.side_effect = RuntimeError('onesignal-init-fail')
+            with self.assertRaises(RuntimeError):
+                firehose_main.initialize_clients(dry_run=False)
+
+            # Cover the OneSignalClient None branch
+            mock_onesignal.side_effect = None
+            with patch('functions.firehose.main.OneSignalClient', None):
+                with self.assertRaises(RuntimeError):
+                    firehose_main.initialize_clients(dry_run=False)
     
     def test_app_id_override_from_cli(self):
         """Test that CLI --onesignal-app-id overrides env var."""
@@ -168,6 +194,24 @@ class TestClientInitialization(unittest.TestCase):
             # Verify CLI override was used
             self.assertEqual(app_id, override_app_id)
             self.assertEqual(firehose_main.ONESIGNAL_APP_ID, override_app_id)
+
+            # Cover the exception path when AtProto client constructor fails
+            mock_atproto.side_effect = RuntimeError('atproto-init-fail')
+            onesignal_client, atproto_client, app_id = firehose_main.initialize_clients(
+                dry_run=False,
+                onesignal_app_id_override=override_app_id
+            )
+            self.assertIsNone(atproto_client)
+
+            # Cover the AtprotoClient None branch
+            mock_atproto.side_effect = None
+            mock_atproto.return_value = MagicMock()
+            with patch('functions.firehose.main.AtprotoClient', None):
+                onesignal_client, atproto_client, app_id = firehose_main.initialize_clients(
+                    dry_run=False,
+                    onesignal_app_id_override=override_app_id
+                )
+                self.assertIsNone(atproto_client)
     
     def test_dry_run_flag_in_global(self):
         """Test that DRY_RUN global is set correctly."""
@@ -443,6 +487,10 @@ class TestFirehoseHelperPredicates(unittest.TestCase):
         self.assertFalse(firehose_main._is_users_content('did:plc:abc', None))
         self.assertFalse(firehose_main._is_users_content('did:plc:abc', {'uri': ''}))
 
+    def test_is_users_content_returns_false_on_exception(self):
+        # Passing an object without .get triggers the exception path.
+        self.assertFalse(firehose_main._is_users_content('did:plc:abc', object()))
+
     def test_is_in_thread_rules_detects_mention_rule(self):
         did = 'did:plc:abc'
         post_data = {
@@ -462,6 +510,11 @@ class TestFirehoseHelperPredicates(unittest.TestCase):
         }
         self.assertTrue(firehose_main._is_quote_of(did, post_data))
 
+    def test_is_quote_of_returns_false_on_exception(self):
+        did = 'did:plc:abc'
+        # embed is not a dict, so embed.get(...) raises.
+        self.assertFalse(firehose_main._is_quote_of(did, {'embed': object()}))
+
     def test_is_reply_to_handles_author_string(self):
         did = 'did:plc:abc'
         post_data = {
@@ -471,6 +524,11 @@ class TestFirehoseHelperPredicates(unittest.TestCase):
         }
         self.assertTrue(firehose_main._is_reply_to(did, post_data))
 
+    def test_is_reply_to_returns_false_on_exception(self):
+        did = 'did:plc:abc'
+        # reply.parent is not a dict, so reply_parent.get(...) raises.
+        self.assertFalse(firehose_main._is_reply_to(did, {'reply': {'parent': object()}}))
+
     def test_is_mentioned_detects_facet_mention(self):
         did = 'did:plc:abc'
         post_data = {
@@ -479,6 +537,123 @@ class TestFirehoseHelperPredicates(unittest.TestCase):
             ]
         }
         self.assertTrue(firehose_main._is_mentioned(did, post_data))
+
+    def test_is_mentioned_returns_false_on_exception(self):
+        did = 'did:plc:abc'
+        # facet is not a dict, so facet.get(...) raises.
+        self.assertFalse(firehose_main._is_mentioned(did, {'facets': [object()]}))
+
+
+class TestFirehoseRuntimeErrorPaths(unittest.IsolatedAsyncioTestCase):
+    async def test_start_handshake_failure_sleeps_and_exits(self):
+        processor = firehose_main.FirehoseProcessor()
+
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+            # Stop after first failure so the loop can exit.
+            processor._shutdown = True
+
+        # websockets.connect is used as an async context manager.
+        def connect_raises(*args, **kwargs):
+            raise RuntimeError('handshake-fail')
+
+        with patch('functions.firehose.main.websockets.connect', new=connect_raises):
+            await processor.start(max_loops=2, sleep=fake_sleep)
+
+        self.assertTrue(sleeps, 'Expected sleep to be called after handshake failure')
+
+    async def test_build_uri_from_record_exception_returns_none(self):
+        p = firehose_main.FirehoseProcessor()
+        commit = type('Commit', (), {'repo': 'did:plc:repo'})()
+        op = type('Op', (), {'path': 'app.bsky.graph.follow/abc'})()
+
+        # record.get('subject') returns an object; AtUri.from_str(object()) should raise.
+        record = {'$type': 'app.bsky.graph.follow', 'subject': object()}
+        uri = p._build_uri_from_record(commit, op, record)
+        self.assertIsNone(uri)
+
+    async def test_handle_record_logs_and_continues_when_find_relevant_users_raises(self):
+        processor = firehose_main.FirehoseProcessor()
+
+        uri = firehose_main.AtUri('at://did:plc:author/app.bsky.feed.post/123')
+        record = {'$type': 'app.bsky.feed.post', 'text': 'hello'}
+
+        with patch.object(processor, '_check_memory_usage', new=AsyncMock(return_value=0)), \
+             patch.object(processor, 'find_relevant_users', new=AsyncMock(side_effect=RuntimeError('boom'))):
+            # Should not raise.
+            await processor.handle_record(uri, record, actor_did='did:plc:actor')
+
+    async def test_find_relevant_users_catches_per_user_errors(self):
+        processor = firehose_main.FirehoseProcessor()
+        processor.subscribed_users = {'did:plc:user': {'player-1'}}
+
+        with patch.object(processor, '_is_notification_time', side_effect=RuntimeError('boom')):
+            mapping = await processor.find_relevant_users(
+                'app.bsky.graph.follow',
+                {'subject': 'did:plc:someone'},
+                author_did='did:plc:author',
+                actor_did='did:plc:actor',
+            )
+            self.assertEqual(mapping, {})
+
+    async def test_main_handles_keyboard_interrupt_and_shuts_down(self):
+        # Create a fake processor instance with predictable async behavior.
+        fake_processor = MagicMock()
+        fake_processor.initialize = AsyncMock(return_value=None)
+        fake_processor.start = AsyncMock(side_effect=KeyboardInterrupt())
+        fake_processor.shutdown = AsyncMock(return_value=None)
+
+        # Stub args so main() runs in dry-run and doesn't require env.
+        fake_args = type('Args', (), {'dry_run': True, 'onesignal_app_id': None})()
+
+        with patch('functions.firehose.main.parse_arguments', return_value=fake_args), \
+             patch('functions.firehose.main.initialize_clients', return_value=(None, None, None)), \
+             patch('functions.firehose.main.metrics') as mock_metrics, \
+             patch('functions.firehose.main.FirehoseProcessor', return_value=fake_processor):
+
+            mock_metrics.start_server.return_value = None
+            mock_metrics.set_dry_run_mode.return_value = None
+            mock_metrics.update_memory_metrics.return_value = None
+            mock_metrics.update_subscription_metrics.return_value = None
+            mock_metrics.update_queue_size.return_value = None
+
+            await firehose_main.main()
+
+    async def test_main_metrics_start_failure_is_handled(self):
+        # Covers the try/except around metrics.start_server()
+        fake_args = type('Args', (), {'dry_run': True, 'onesignal_app_id': None})()
+
+        fake_processor = MagicMock()
+        fake_processor.initialize = AsyncMock(return_value=None)
+        fake_processor.start = AsyncMock(return_value=None)
+        fake_processor.shutdown = AsyncMock(return_value=None)
+
+        with patch('functions.firehose.main.parse_arguments', return_value=fake_args), \
+             patch('functions.firehose.main.initialize_clients', return_value=(None, None, None)), \
+             patch('functions.firehose.main.metrics') as mock_metrics, \
+             patch('functions.firehose.main.FirehoseProcessor', return_value=fake_processor):
+
+            mock_metrics.start_server.side_effect = RuntimeError('metrics-fail')
+            mock_metrics.set_dry_run_mode.return_value = None
+            mock_metrics.update_memory_metrics.return_value = None
+            mock_metrics.update_subscription_metrics.return_value = None
+            mock_metrics.update_queue_size.return_value = None
+
+            await firehose_main.main()
+
+        fake_processor.shutdown.assert_awaited()
+
+    async def test_main_exits_on_initialization_error(self):
+        fake_args = type('Args', (), {'dry_run': True, 'onesignal_app_id': None})()
+
+        with patch('functions.firehose.main.parse_arguments', return_value=fake_args), \
+             patch('functions.firehose.main.initialize_clients', side_effect=RuntimeError('init-fail')), \
+             patch('functions.firehose.main.sys.exit', side_effect=SystemExit(1)) as mock_exit:
+            with self.assertRaises(SystemExit):
+                await firehose_main.main()
+            mock_exit.assert_called_with(1)
 
 
 class TestFirehosePreferencesAndMuting(unittest.IsolatedAsyncioTestCase):
@@ -523,6 +698,14 @@ class TestSubscriptionStateManagement(unittest.TestCase):
         self.assertEqual(dids, {did1, did2})
         self.assertEqual(p.device_users[pid], {did1, did2})
         self.assertIn(pid, p.subscribed_users[did2])
+
+        # Cover the branch where the device has not been seen before.
+        p2 = firehose_main.FirehoseProcessor()
+        dids2 = p2.switch_active_profile('player-new', 'did:plc:new')
+        self.assertEqual(dids2, {'did:plc:new'})
+        self.assertIn('player-new', p2.subscribed_users['did:plc:new'])
+        self.assertIn('did:plc:new', p2.follow_notifications)
+        self.assertIn('did:plc:new', p2.time_preferences)
 
         # remove one did removes prefs and device mapping updates
         p.remove_user_subscription(did1)

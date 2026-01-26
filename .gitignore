@@ -12,6 +12,7 @@ __pycache__/
 # Node
 node_modules
 .coverage
+coverage-python.json
 coverage_html
 coverage.xml
 dist

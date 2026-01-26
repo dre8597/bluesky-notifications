@@ -70,6 +70,20 @@ class TestFirehoseMetrics(unittest.TestCase):
             # should have been called at least twice (default + one fallback)
             self.assertGreaterEqual(mock_start.call_count, 2)
 
+    def test_update_subscription_metrics_sets_gauges(self):
+        m = FirehoseMetrics(port=9091, registry=CollectorRegistry())
+        m.update_subscription_metrics(total=10, active=7, multi_device_users=2, multi_user_devices=3)
+        self.assertEqual(m.total_subscriptions._value.get(), 10)
+        self.assertEqual(m.active_subscriptions._value.get(), 7)
+        self.assertEqual(m.users_with_multiple_devices._value.get(), 2)
+        self.assertEqual(m.devices_with_multiple_users._value.get(), 3)
+
+    def test_time_api_request_labels_endpoint(self):
+        m = FirehoseMetrics(port=9091, registry=CollectorRegistry())
+        # Ensure the labeled child is created.
+        timer = m.time_api_request('devices')
+        self.assertIsNotNone(timer)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
