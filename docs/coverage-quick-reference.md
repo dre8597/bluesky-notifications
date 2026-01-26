@@ -58,7 +58,7 @@ omit =
     */__pycache__/*
     */tests/*
     */test_*.py
-    resources/*          # Packaged duplicates
+    */resources/*        # Packaged duplicates
     dist/*
 ```
 

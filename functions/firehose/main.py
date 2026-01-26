@@ -23,6 +23,18 @@ from functions.firehose.metrics import metrics
 onesignal_client = None
 atproto_client = None
 
+# Keep these constructors as module-level symbols so tests can patch them
+# reliably via unittest.mock.patch.
+try:
+    from onesignal_sdk.client import AsyncClient as OneSignalClient
+except Exception:  # pragma: no cover
+    OneSignalClient = None
+
+try:
+    from atproto import Client as AtprotoClient
+except Exception:  # pragma: no cover
+    AtprotoClient = None
+
 # Global runtime configuration
 DRY_RUN = False
 ONESIGNAL_APP_ID = None
@@ -1746,7 +1758,8 @@ def initialize_clients(dry_run=False, onesignal_app_id_override=None):
         # In dry-run mode, we still initialize AtProto client for profile lookups
         # but skip OneSignal entirely
         try:
-            from atproto import Client as AtprotoClient
+            if AtprotoClient is None:
+                raise RuntimeError("AtprotoClient is unavailable (import failed)")
             atproto_client = AtprotoClient()
             print("✅ AtProto client initialized for profile lookups")
         except Exception as e:
@@ -1784,7 +1797,8 @@ def initialize_clients(dry_run=False, onesignal_app_id_override=None):
     ONESIGNAL_APP_ID = app_id
     
     try:
-        from onesignal_sdk.client import AsyncClient as OneSignalClient
+        if OneSignalClient is None:
+            raise RuntimeError("OneSignalClient is unavailable (import failed)")
         onesignal_client = OneSignalClient(
             app_id=app_id,
             rest_api_key=rest_api_key,
@@ -1796,7 +1810,8 @@ def initialize_clients(dry_run=False, onesignal_app_id_override=None):
         raise
     
     try:
-        from atproto import Client as AtprotoClient
+        if AtprotoClient is None:
+            raise RuntimeError("AtprotoClient is unavailable (import failed)")
         atproto_client = AtprotoClient()
         print("✅ AtProto client initialized")
     except Exception as e:

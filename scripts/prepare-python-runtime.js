@@ -97,21 +97,65 @@ function httpsJson(url, headers = {}) {
   });
 }
 
-function downloadFile(url, destPath) {
+/**
+ * Download a file with redirect following and depth limiting.
+ * @param {string} url - URL to download from
+ * @param {string} destPath - Local file path to write to
+ * @param {number} depth - Current redirect depth (default 0)
+ * @returns {Promise<void>}
+ */
+function downloadFile(url, destPath, depth = 0) {
+  const MAX_REDIRECTS = 5;
+  if (depth > MAX_REDIRECTS) {
+    return Promise.reject(new Error(`Too many redirects (>${MAX_REDIRECTS}) for ${url}`));
+  }
+
   return new Promise((resolve, reject) => {
+    let settled = false; // Guard against multiple resolve/reject calls
+
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
     const file = fs.createWriteStream(destPath);
+
     https.get(url, { headers: { 'User-Agent': 'bluesky-notifications-dashboard' } }, (res) => {
+      // Handle redirects: close stream, cleanup partial file, follow redirect
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        file.close();
-        return resolve(downloadFile(res.headers.location, destPath));
+        const newUrl = res.headers.location;
+        res.destroy(); // Stop piping
+        file.close(() => {
+          // Wait for file close before unlinking and recursing
+          fs.unlink(destPath, (unlinkErr) => {
+            if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+              console.warn(`[downloadFile] Warning: failed to unlink partial file: ${unlinkErr.message}`);
+            }
+            if (!settled) {
+              settled = true;
+              resolve(downloadFile(newUrl, destPath, depth + 1));
+            }
+          });
+        });
+        return;
       }
+
       if (res.statusCode !== 200) {
-        file.close();
-        return reject(new Error(`Download failed HTTP ${res.statusCode}: ${url}`));
+        // Non-200 response: ensure we don't leave a partially written file on disk.
+        // Drain response to allow the underlying socket to be reused/closed cleanly.
+        res.resume?.();
+
+        file.close(() => {
+          fs.unlink(destPath, (unlinkErr) => {
+            if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+              console.warn(`[downloadFile] Warning: failed to unlink partial file: ${unlinkErr.message}`);
+            }
+            if (!settled) {
+              settled = true;
+              reject(new Error(`Download failed HTTP ${res.statusCode}: ${url}`));
+            }
+          });
+        });
+        return;
       }
       res.pipe(file);
-      file.on('finish', () => file.close(resolve));
+      file.on('finish', () => file.close(() => { if (!settled) { settled = true; resolve(); } }));
     }).on('error', (err) => {
       try { fs.unlinkSync(destPath); } catch (_) {}
       reject(err);
@@ -192,7 +236,7 @@ async function stageOne({ platform, arch, pythonMinor, releaseTag, variant, forc
 
   // quick sanity check
   try {
-    const cmd = platform === 'win32' ? pythonBin : pythonBin;
+    const cmd = pythonBin;
     const args = ['--version'];
     const out = execFileSync(cmd, args, { encoding: 'utf8' });
     console.log(`[python-runtime] Staged interpreter OK: ${out.trim()}`);

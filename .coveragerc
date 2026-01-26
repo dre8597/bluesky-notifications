@@ -15,6 +15,7 @@ omit =
     */tests/*
     start.py
     minimal_firehose_test.py
+    */env_check.py
 
 [report]
 precision = 2

@@ -103,5 +103,24 @@ describe('electron/platform-utils', () => {
 
       expect(root).toContain('/Applications/X.app/Contents/MacOS/X/../../Resources');
     });
+
+    it('on darwin: throws descriptive error when exePath/defaultExePath not provided in fallback path', () => {
+      const existsSync = vi.fn(() => false); // Force fallback path
+      const join = (...p) => p.join('/');
+
+      expect(() => {
+        resolveProjectRoot({
+          isDev: false,
+          appPath: '/somewhere',
+          platform: 'darwin',
+          resourcesPath: null,
+          exePath: null,
+          defaultExePath: null,
+          join,
+          existsSync,
+          log: { log: vi.fn() }
+        });
+      }).toThrow(/exePath or defaultExePath must be provided/);
+    });
   });
 });

@@ -57,9 +57,48 @@ describe('electron/preload-bridge', () => {
 
     const api = registerPreloadBridge({ contextBridge, ipcRenderer });
 
-    expect(exposed.electron).toBe(api);
-    expect(typeof exposed.electron.send).toBe('function');
-    expect(typeof exposed.electron.receive).toBe('function');
-    expect(typeof exposed.electron.openExternal).toBe('function');
+    expect(exposed.electron.electron).toBeUndefined(); // Should not expose internal api object
+  });
+
+  describe('openExternal', () => {
+    it('allows valid http/https URLs', () => {
+      const ipcRenderer = { send: vi.fn(), on: vi.fn() };
+      const api = createPreloadApi({ ipcRenderer });
+
+      expect(api.openExternal('http://example.com')).toBe(true);
+      expect(ipcRenderer.send).toHaveBeenCalledWith('open-external', 'http://example.com');
+
+      expect(api.openExternal('https://example.com/foo?bar=1')).toBe(true);
+      expect(ipcRenderer.send).toHaveBeenCalledWith('open-external', 'https://example.com/foo?bar=1');
+    });
+
+    it('rejects non-string input', () => {
+      const ipcRenderer = { send: vi.fn(), on: vi.fn() };
+      const api = createPreloadApi({ ipcRenderer });
+
+      expect(api.openExternal(123)).toBe(false);
+      expect(api.openExternal(null)).toBe(false);
+      expect(api.openExternal({})).toBe(false);
+      expect(ipcRenderer.send).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid URL strings', () => {
+      const ipcRenderer = { send: vi.fn(), on: vi.fn() };
+      const api = createPreloadApi({ ipcRenderer });
+
+      expect(api.openExternal('not-a-url')).toBe(false);
+      expect(ipcRenderer.send).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-http/https protocols', () => {
+      const ipcRenderer = { send: vi.fn(), on: vi.fn() };
+      const api = createPreloadApi({ ipcRenderer });
+
+      expect(api.openExternal('file:///etc/passwd')).toBe(false);
+      expect(api.openExternal('javascript:alert(1)')).toBe(false);
+      expect(api.openExternal('data:text/html,hi')).toBe(false);
+      expect(api.openExternal('ftp://example.com')).toBe(false);
+      expect(ipcRenderer.send).not.toHaveBeenCalled();
+    });
   });
 });

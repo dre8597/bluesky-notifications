@@ -44,8 +44,12 @@ function determineIsDev({ requireFn, argv, env, execPath, log = console } = {}) 
 
 /**
  * Resolve the effective project/resources root.
+ *
  * In dev, this is typically the repo root (`app.getAppPath()`).
  * In production, this maps to the packaged resources directory.
+ *
+ * @param {string} [exePath] - The executable path (required for macOS production fallback).
+ * @param {string} [defaultExePath] - Fallback executable path (DI-injected, replaces process.execPath).
  */
 function resolveProjectRoot({
   isDev,
@@ -53,6 +57,7 @@ function resolveProjectRoot({
   platform,
   resourcesPath,
   exePath,
+  defaultExePath,
   existsSync,
   join,
   log = console
@@ -109,10 +114,15 @@ function resolveProjectRoot({
     } else {
       resolved = safeJoin(appPath, 'resources');
       if (!safeExistsSync(resolved)) {
-        // Fallback to app bundle Resources path.
-        const safeExePath = exePath || process.execPath;
+        // Fallback to app bundle Resources path using injected exePath.
+        const safeExePath = exePath || defaultExePath;
         if (safeExePath) {
           resolved = safeJoin(safeExePath, '..', '..', 'Resources');
+        } else {
+          throw new Error(
+            'resolveProjectRoot: exePath or defaultExePath must be provided for macOS production mode. ' +
+            'Pass app.getPath("exe") as exePath or inject a default via defaultExePath.'
+          );
         }
       }
     }

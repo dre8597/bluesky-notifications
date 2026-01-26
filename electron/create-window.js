@@ -56,6 +56,62 @@ function createMainWindow({
     mainWindow.show();
   });
 
+  // When we intentionally shut down, we want to avoid re-entrancy and ensure
+  // Electron exits deterministically even if stopping services fails.
+  let allowCloseToProceed = false;
+
+  function isMainWindowAlive() {
+    return Boolean(mainWindow && !mainWindow.isDestroyed());
+  }
+
+  function showDashboardSafely(source = 'unknown') {
+    if (!isMainWindowAlive()) {
+      log?.warn?.(`[${source}] Cannot show dashboard: mainWindow is missing or destroyed`);
+      return;
+    }
+
+    try {
+      mainWindow.show();
+      mainWindow.focus?.();
+    } catch (err) {
+      log?.error?.(`[${source}] Failed to show dashboard window:`, err);
+    }
+  }
+
+  function initiateShutdownAndQuit(source = 'unknown') {
+    if (safeGetIsShuttingDown()) {
+      return;
+    }
+
+    safeSetIsShuttingDown(true);
+
+    (async () => {
+      try {
+        await Promise.resolve(stopServices?.());
+      } catch (err) {
+        log?.error?.(`[${source}] Error stopping services:`, err);
+      } finally {
+        // Ensure the process continues to exit even if stopServices failed.
+        // destroy() is deterministic and avoids getting stuck in a close handler.
+        allowCloseToProceed = true;
+
+        try {
+          if (isMainWindowAlive()) {
+            mainWindow.destroy();
+          }
+        } catch (err) {
+          log?.error?.(`[${source}] Error destroying main window during shutdown:`, err);
+        }
+
+        try {
+          app?.quit?.();
+        } catch (err) {
+          log?.error?.(`[${source}] Error quitting app during shutdown:`, err);
+        }
+      }
+    })();
+  }
+
   const DASHBOARD_MAX_RETRIES = 3;
   const DASHBOARD_RETRY_DELAY_MS = 2000;
   const DASHBOARD_INITIAL_DELAY_MS = 1000;
@@ -166,24 +222,25 @@ function createMainWindow({
   }
 
   mainWindow.on('close', (event) => {
+    // If we're already in the final stage of shutdown, allow Electron to
+    // proceed with closing without re-triggering dialogs or shutdown logic.
+    if (allowCloseToProceed) {
+      return;
+    }
+
+    // Always prevent the default close so we can either (a) confirm with the
+    // user, (b) minimize to tray, or (c) stop services before exiting.
+    event.preventDefault();
+
     if (safeGetIsShuttingDown()) return;
 
     const canShowDialog = dialog && typeof dialog.showMessageBox === 'function';
     if (!canShowDialog) {
-      // If we cannot show a dialog, never preventDefault and never hang.
-      safeSetIsShuttingDown(true);
-      (async () => {
-        try {
-          await Promise.resolve(stopServices?.());
-        } catch (err) {
-          log?.error?.('Error stopping services on close:', err);
-        }
-        app?.quit?.();
-      })();
+      // If we cannot show a dialog, do not allow the app to exit before the
+      // async stop completes.
+      initiateShutdownAndQuit('window-close-no-dialog');
       return;
     }
-
-    event.preventDefault();
 
     dialog
       .showMessageBox({
@@ -198,13 +255,7 @@ function createMainWindow({
         const response = result?.response;
 
         if (response === 0) {
-          safeSetIsShuttingDown(true);
-          try {
-            await Promise.resolve(stopServices?.());
-          } catch (err) {
-            log?.error?.('Error stopping services on close confirmation:', err);
-          }
-          app?.quit?.();
+          initiateShutdownAndQuit('window-close-confirmed');
           return;
         }
 
@@ -232,10 +283,7 @@ function createMainWindow({
         {
           label: 'Exit',
           click: () => {
-            safeSetIsShuttingDown(true);
-            Promise.resolve(stopServices?.()).then(() => {
-              app?.quit?.();
-            });
+            initiateShutdownAndQuit('menu-exit');
           }
         }
       ]
@@ -304,22 +352,20 @@ function createMainWindow({
       tray.setToolTip('Bluesky Notifications Dashboard');
 
       const contextMenu = Menu?.buildFromTemplate?.([
-        { label: 'Show Dashboard', click: () => mainWindow.show() },
+        { label: 'Show Dashboard', click: () => showDashboardSafely('tray-menu-show-dashboard') },
         { label: 'Restart Services', click: () => restartServices?.() },
         { type: 'separator' },
         {
           label: 'Quit',
           click: () => {
-            safeSetIsShuttingDown(true);
-            Promise.resolve(stopServices?.()).then(() => {
-              app?.quit?.();
-            });
+            // Always quit even if stopServices rejects.
+            initiateShutdownAndQuit('tray-menu-quit');
           }
         }
       ]);
 
       if (contextMenu) tray.setContextMenu(contextMenu);
-      tray.on('click', () => mainWindow.show());
+      tray.on('click', () => showDashboardSafely('tray-click'));
     } else {
       log?.warn?.('Tray icon not found at:', trayIconPath);
     }

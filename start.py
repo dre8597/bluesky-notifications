@@ -441,19 +441,15 @@ def handle_shutdown(firehose_task, loop, is_electron_mode=False):
     if firehose_task and not firehose_task.done():
         firehose_task.cancel()
         
-        # Wait for the task to be cancelled
+        # Wait for the task to be cancelled.
+        # NOTE: Do NOT close the loop here - it must only be closed after
+        # run_forever/run_until_complete returns to avoid race conditions.
         try:
-            if not is_electron_mode:  # In Electron mode, we let the main process handle cleanup
-                if loop and loop.is_running():
-                    loop.call_soon_threadsafe(loop.stop)
-                else:
-                    loop.run_until_complete(firehose_task)
+            # If the loop is not running, we can run_until_complete to ensure cancellation
+            if loop and not loop.is_running():
+                loop.run_until_complete(firehose_task)
         except asyncio.CancelledError:
             pass
-    
-    # Close the event loop
-    if loop and not loop.is_running():
-        loop.close()
     
     # Stop Docker services
     if not is_electron_mode:  # In Electron mode, we let the main process handle cleanup
@@ -520,6 +516,8 @@ def main():
     def signal_handler(sig, frame):
         print("\nReceived interrupt signal. Shutting down...")
         if loop:
+            # Schedule the loop to stop. The loop.close() will happen in the
+            # finally block after run_forever() returns to avoid race conditions.
             loop.call_soon_threadsafe(loop.stop)
     
     signal.signal(signal.SIGINT, signal_handler)
@@ -534,7 +532,15 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            # Ensure shutdown happens (cancels tasks, stops Docker if needed)
             handle_shutdown(firehose_task, loop, is_electron_mode)
+            
+            # Close the loop ONLY after run_forever() has returned.
+            # This prevents the race condition where loop.stop() is scheduled
+            # but loop.close() is called before the stop completes.
+            if loop and not loop.is_closed():
+                loop.close()
+                print("Event loop closed.")
     else:
         # In Electron mode, we need to communicate status back to the main process
         print("Services started. Running in Electron mode.")
@@ -564,7 +570,15 @@ def main():
         except Exception as e:
             print(f"Error in Electron mode: {e}")
         finally:
+            # Ensure shutdown happens (cancels tasks, stops Docker if needed)
             handle_shutdown(firehose_task, loop, is_electron_mode)
+            
+            # Close the loop ONLY after run_forever() has returned.
+            # This prevents the race condition where loop.stop() is scheduled
+            # but loop.close() is called before the stop completes.
+            if loop and not loop.is_closed():
+                loop.close()
+                print("Event loop closed.")
 
 if __name__ == "__main__":
     main() 
